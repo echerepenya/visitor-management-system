@@ -1,0 +1,27 @@
+from src.services.car_photo_recognition.formatter import (
+    format_recognition_result_message,
+    format_recognition_timeout_message,
+)
+from src.services.car_photo_recognition.orchestrator import (
+    check_timed_out_recognition_tasks,
+    enqueue_car_photo_recognition,
+    process_recognition_callback,
+)
+from src.services.car_photo_recognition.plate_matcher import (
+    PlateLookupResult,
+    PlateMatchKind,
+    lookup_plate_in_db,
+    select_best_plate,
+)
+
+__all__ = [
+    "PlateLookupResult",
+    "PlateMatchKind",
+    "check_timed_out_recognition_tasks",
+    "enqueue_car_photo_recognition",
+    "format_recognition_result_message",
+    "format_recognition_timeout_message",
+    "lookup_plate_in_db",
+    "process_recognition_callback",
+    "select_best_plate",
+]

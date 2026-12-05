@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
@@ -19,9 +19,13 @@ from src.models.user import User, UserRole
 from src.routers.requests import CreateRequestSchema
 from src.schemas.user import UserResponse
 from src.security import get_api_key
+from src.services.car_photo_recognition.orchestrator import enqueue_car_photo_recognition
+from src.services.s3 import S3StorageClient, get_s3_client
 from src.services.users import get_user_by_telegram_id, get_resident_contact_guard_users, log_user_activity
 from src.services.websocket_manager import manager
 from src.utils import normalize_plate, normalize_phone
+
+MAX_CAR_PHOTO_SIZE_BYTES = 20 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -360,3 +364,47 @@ async def telegram_create_parking_request(payload: TelegramRequestSchema, plate:
         return {"status": "ok", "request_id": new_req.id, "guard_post_name": guard_post_name}
     except HTTPException as e:
         raise e
+
+
+@router.post("/car-photo-recognition", status_code=status.HTTP_202_ACCEPTED)
+async def submit_car_photo_recognition(
+    telegram_id: int = Form(...),
+    chat_id: int = Form(...),
+    status_message_id: int = Form(...),
+    photo: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+    s3_client: S3StorageClient = Depends(get_s3_client),
+):
+    user = await get_user_by_telegram_id(telegram_id, db)
+    if not user or not (user.is_admin or user.is_superadmin):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+
+    photo_bytes = await photo.read()
+    if not photo_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Empty photo payload",
+        )
+    if len(photo_bytes) > MAX_CAR_PHOTO_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Photo is too large",
+        )
+
+    task = await enqueue_car_photo_recognition(
+        db=db,
+        redis=redis,
+        s3_client=s3_client,
+        user=user,
+        chat_id=chat_id,
+        status_message_id=status_message_id,
+        photo_bytes=photo_bytes,
+        content_type=photo.content_type or "image/jpeg",
+    )
+
+    await log_user_activity(db, user.id, "car_photo_recognition", {"task_id": task.task_id})
+    return {"status": "queued", "task_id": task.task_id}

@@ -8,7 +8,13 @@ from redis.exceptions import ResponseError
 
 from src.config import settings
 from src.handlers.auth import force_logout_user
-from src.handlers.notify import notify_guards, notify_resident_closed, notify_resident_expired, notify_parking_created
+from src.handlers.notify import (
+    notify_car_photo_recognition_result,
+    notify_guards,
+    notify_parking_created,
+    notify_resident_closed,
+    notify_resident_expired,
+)
 
 STREAM_NAME = "vms_stream"
 GROUP_NAME = "bot_workers"
@@ -20,7 +26,8 @@ handlers = {
     "new_parking_request": notify_parking_created,
     "request_closed": notify_resident_closed,
     "request_expired": notify_resident_expired,
-    "user_deleted": force_logout_user
+    "user_deleted": force_logout_user,
+    "car_photo_recognition_result": notify_car_photo_recognition_result,
 }
 
 

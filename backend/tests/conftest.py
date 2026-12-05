@@ -47,13 +47,13 @@ def postgres_dsn():
         port_line = subprocess.run(
             ["docker", "port", container_name, "5432/tcp"],
             check=True, capture_output=True, text=True,
-        ).stdout.strip()
+        ).stdout.strip().splitlines()[0]
         host_port = port_line.rsplit(":", 1)[-1]
 
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             ready = subprocess.run(
-                ["docker", "exec", container_name, "pg_isready", "-U", _PG_USER],
+                ["docker", "exec", container_name, "pg_isready", "-h", "127.0.0.1", "-U", _PG_USER, "-d", _PG_DB],
                 capture_output=True,
             )
             if ready.returncode == 0:

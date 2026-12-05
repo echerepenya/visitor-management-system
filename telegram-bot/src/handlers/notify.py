@@ -1,6 +1,7 @@
 import logging
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.redis import RedisStorage
 
 from src.keyboards import kb_guard_dashboard
@@ -73,3 +74,44 @@ async def notify_parking_created(bot: Bot, data: dict, storage: RedisStorage):
             await bot.send_message(chat_id=tg_id, text=text, parse_mode="Markdown", reply_markup=kb_parking_guard)
         except Exception as e:
             logger.warning(f"Failed to notify guard {tg_id}: {e}")
+
+
+async def notify_car_photo_recognition_result(bot: Bot, data: dict, storage: RedisStorage):
+    chat_id = data.get("chat_id")
+    status_message_id = data.get("status_message_id")
+    text = data.get("text")
+
+    if not chat_id or not text:
+        logger.warning("Incomplete car_photo_recognition_result event: %s", data)
+        return
+
+    if status_message_id:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=status_message_id,
+                text=text,
+                parse_mode=None,
+            )
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            logger.warning(
+                "Could not edit recognition status message %s in chat %s (%s), falling back to send_message",
+                status_message_id,
+                chat_id,
+                exc,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Unexpected error editing recognition status message %s in chat %s: %s",
+                status_message_id,
+                chat_id,
+                exc,
+            )
+
+    try:
+        await bot.send_message(chat_id=chat_id, text=text, parse_mode=None)
+    except Exception as exc:
+        logger.warning("Failed to send car photo recognition result to chat %s: %s", chat_id, exc)

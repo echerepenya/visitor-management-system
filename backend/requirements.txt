@@ -16,3 +16,4 @@ wtforms-sqlalchemy==0.4.2
 python-jose[cryptography]==3.5.0
 redis==8.2.0
 apscheduler==3.11.3
+boto3==1.38.27

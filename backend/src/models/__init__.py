@@ -7,6 +7,7 @@ from .parking import GuestParkingRequest, ParkingStatus, KeyfobStatus, KeyfobSta
 from .user_activity_log import UserActivityLog
 from .audit_log import AuditLog
 from .system_settings import SystemSettings
+from .car_photo_recognition import CarPhotoRecognitionTask, CarPhotoRecognitionStatus
 
 import os
 from importlib import import_module

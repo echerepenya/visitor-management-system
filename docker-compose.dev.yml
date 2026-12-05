@@ -27,6 +27,8 @@ services:
     image: redis:7-alpine
     restart: always
     command: redis-server --save 60 1 --loglevel warning
+    ports:
+      - "6379:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -45,6 +47,8 @@ services:
     command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src
     ports:
       - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file: .env
     environment:
       - TZ=${TZ}
