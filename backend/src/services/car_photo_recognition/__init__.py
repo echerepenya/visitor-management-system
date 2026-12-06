@@ -1,3 +1,10 @@
+from src.services.car_photo_recognition.complaint_eligibility import (
+    ComplaintPhotoEligibility,
+    ComplaintPhotoMetrics,
+    ComplaintPhotoRejectionReason,
+    evaluate_complaint_photo_eligibility,
+    format_complaint_photo_hint,
+)
 from src.services.car_photo_recognition.formatter import (
     format_recognition_fallback_message,
     format_recognition_timeout_message,
@@ -16,10 +23,15 @@ from src.services.car_photo_recognition.plate_matcher import (
 )
 
 __all__ = [
+    "ComplaintPhotoEligibility",
+    "ComplaintPhotoMetrics",
+    "ComplaintPhotoRejectionReason",
     "PlateLookupResult",
     "PlateMatchKind",
     "check_timed_out_recognition_tasks",
     "enqueue_car_photo_recognition",
+    "evaluate_complaint_photo_eligibility",
+    "format_complaint_photo_hint",
     "format_recognition_fallback_message",
     "format_recognition_timeout_message",
     "lookup_car_search_card",

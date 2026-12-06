@@ -19,9 +19,15 @@ from src.models.parking import GuestParkingRequest, ParkingStatus
 from src.models.request import GuestRequest, RequestStatus, RequestType
 from src.models.user import User, UserRole
 from src.schemas.car_photo_recognition import (
+    BBoxSchema,
     CarPhotoRecognitionCallbackPayload,
+    DetectionSchema,
     ImageQualitySchema,
     PlateSchema,
+)
+from src.services.car_photo_recognition.complaint_eligibility import (
+    ComplaintPhotoRejectionReason,
+    evaluate_complaint_photo_eligibility,
 )
 from src.services.car_photo_recognition.formatter import (
     format_recognition_fallback_message,
@@ -967,3 +973,215 @@ def test_botocore_config_sets_oci_compatible_checksum_options():
     assert cfg.s3 == {"addressing_style": "path"}
     assert cfg.request_checksum_calculation == "when_required"
     assert cfg.response_checksum_validation == "when_required"
+
+
+def _make_eligibility_payload(
+    *,
+    width: int = 1000,
+    height: int = 1000,
+    detections: list[DetectionSchema] | None = None,
+    plates: list[PlateSchema] | None = None,
+    status: str = "completed",
+) -> CarPhotoRecognitionCallbackPayload:
+    return CarPhotoRecognitionCallbackPayload(
+        task_id="elig-1",
+        has_vehicle=True,
+        has_plate=bool(plates),
+        quality=ImageQualitySchema(
+            width=width,
+            height=height,
+            blur_score=1200.0,
+            is_blurry=False,
+            brightness_mean=120.0,
+            is_too_dark=False,
+        ),
+        detections=detections if detections is not None else [],
+        plates=plates if plates is not None else [],
+        processing_time_ms=150,
+        status=status,
+    )
+
+
+def test_complaint_eligibility_accepts_full_car_with_context_and_raw_dict():
+    plate_bbox = BBoxSchema(x1=350, y1=580, x2=500, y2=620)  # 15% width, 0.6% area
+    car_bbox = BBoxSchema(x1=150, y1=250, x2=750, y2=750)  # 30% area
+    payload = _make_eligibility_payload(
+        detections=[
+            DetectionSchema(label="car", confidence=0.95, bbox=car_bbox),
+            DetectionSchema(label="license_plate", confidence=0.90, bbox=plate_bbox),
+        ],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.98,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    from_model = evaluate_complaint_photo_eligibility(payload)
+    assert from_model.is_eligible is True
+    assert from_model.reason is None
+    assert from_model.hint_text is None
+    assert from_model.metrics.plate_width_ratio == pytest.approx(0.15)
+    assert from_model.metrics.plate_area_ratio == pytest.approx(0.006)
+    assert from_model.metrics.vehicle_area_ratio == pytest.approx(0.30)
+
+    from_dict = evaluate_complaint_photo_eligibility(payload.model_dump(mode="json"))
+    assert from_dict == from_model
+
+
+def test_complaint_eligibility_rejects_fullscreen_plate():
+    plate_bbox = BBoxSchema(x1=100, y1=400, x2=900, y2=600)  # 80% width, 16% area
+    car_bbox = BBoxSchema(x1=0, y1=100, x2=1000, y2=900)
+    payload = _make_eligibility_payload(
+        detections=[DetectionSchema(label="car", confidence=0.90, bbox=car_bbox)],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.99,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    res = evaluate_complaint_photo_eligibility(payload)
+    assert res.is_eligible is False
+    assert res.reason == ComplaintPhotoRejectionReason.PLATE_TOO_LARGE
+    assert res.hint_text is not None and "здалеку" in res.hint_text
+    assert res.metrics.plate_width_ratio == pytest.approx(0.8)
+
+
+def test_complaint_eligibility_rejects_plate_without_detected_vehicle():
+    plate_bbox = BBoxSchema(x1=350, y1=450, x2=600, y2=510)
+    payload = _make_eligibility_payload(
+        detections=[DetectionSchema(label="license_plate", confidence=0.95, bbox=plate_bbox)],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.99,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    res = evaluate_complaint_photo_eligibility(payload)
+    assert res.is_eligible is False
+    assert res.reason == ComplaintPhotoRejectionReason.NO_VEHICLE_DETECTED
+    assert res.hint_text is not None
+
+
+def test_complaint_eligibility_rejects_plate_outside_vehicle_box():
+    car_bbox = BBoxSchema(x1=50, y1=100, x2=350, y2=400)
+    plate_bbox = BBoxSchema(x1=700, y1=700, x2=850, y2=740)
+    payload = _make_eligibility_payload(
+        detections=[DetectionSchema(label="car", confidence=0.93, bbox=car_bbox)],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.96,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    res = evaluate_complaint_photo_eligibility(payload)
+    assert res.is_eligible is False
+    assert res.reason == ComplaintPhotoRejectionReason.PLATE_NOT_ON_VEHICLE
+    assert res.hint_text is not None
+
+
+def test_complaint_eligibility_rejects_vehicle_too_close():
+    # Plate is modest (20% width), but car covers 85% of the frame (no parking context visible).
+    car_bbox = BBoxSchema(x1=20, y1=50, x2=970, y2=945)  # ~85% area
+    plate_bbox = BBoxSchema(x1=400, y1=550, x2=600, y2=600)  # 20% width, 1% area
+    payload = _make_eligibility_payload(
+        detections=[DetectionSchema(label="car", confidence=0.96, bbox=car_bbox)],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.97,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    res = evaluate_complaint_photo_eligibility(payload)
+    assert res.is_eligible is False
+    assert res.reason == ComplaintPhotoRejectionReason.VEHICLE_TOO_CLOSE
+    assert res.metrics.vehicle_area_ratio is not None and res.metrics.vehicle_area_ratio > 0.75
+    assert res.hint_text is not None and "місце паркування" in res.hint_text
+
+
+def test_complaint_eligibility_picks_tightest_matching_vehicle():
+    # Two overlapping cars: large foreground car (80% area) and target car (18% area) containing plate.
+    large_car = BBoxSchema(x1=0, y1=100, x2=900, y2=990)
+    target_car = BBoxSchema(x1=200, y1=200, x2=650, y2=600)  # 18% area
+    plate_bbox = BBoxSchema(x1=320, y1=450, x2=470, y2=490)
+    payload = _make_eligibility_payload(
+        detections=[
+            DetectionSchema(label="car", confidence=0.97, bbox=large_car),
+            DetectionSchema(label="car", confidence=0.92, bbox=target_car),
+        ],
+        plates=[
+            PlateSchema(
+                text="KA8697OO",
+                normalized_text="KA8697OO",
+                is_valid_ua_plate=True,
+                confidence=0.99,
+                bbox=plate_bbox,
+            )
+        ],
+    )
+
+    res = evaluate_complaint_photo_eligibility(payload)
+    assert res.is_eligible is True
+    assert res.metrics.vehicle_area_ratio == pytest.approx(0.18)
+
+
+def test_complaint_eligibility_handles_invalid_and_missing_inputs():
+    assert (
+        evaluate_complaint_photo_eligibility(None).reason
+        == ComplaintPhotoRejectionReason.INVALID_PAYLOAD
+    )
+    assert (
+        evaluate_complaint_photo_eligibility({"bad": "data"}).reason
+        == ComplaintPhotoRejectionReason.INVALID_PAYLOAD
+    )
+    assert (
+        evaluate_complaint_photo_eligibility(_make_eligibility_payload(status="failed")).reason
+        == ComplaintPhotoRejectionReason.INVALID_PAYLOAD
+    )
+    missing_dims = _make_eligibility_payload(width=0, height=0)
+    assert (
+        evaluate_complaint_photo_eligibility(missing_dims).reason
+        == ComplaintPhotoRejectionReason.MISSING_IMAGE_DIMENSIONS
+    )
+    missing_plate_bbox = _make_eligibility_payload(
+        detections=[
+            DetectionSchema(label="car", confidence=0.95, bbox=BBoxSchema(x1=100, y1=100, x2=500, y2=500))
+        ],
+        plates=[
+            PlateSchema(
+                text="AA1234BB",
+                normalized_text="AA1234BB",
+                is_valid_ua_plate=True,
+                confidence=0.95,
+                bbox=None,
+            )
+        ],
+    )
+    assert (
+        evaluate_complaint_photo_eligibility(missing_plate_bbox).reason
+        == ComplaintPhotoRejectionReason.MISSING_PLATE_BBOX
+    )
