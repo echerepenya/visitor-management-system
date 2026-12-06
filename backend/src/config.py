@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     CAR_RECOGNITION_CALLBACK_TOKEN: str = ""
     CAR_RECOGNITION_MIN_CONFIDENCE: float = 0.75
     CAR_RECOGNITION_TASK_TIMEOUT_SECONDS: int = 90
+    CAR_RECOGNITION_RATE_LIMIT_MAX_REQUESTS: int = 5
+    CAR_RECOGNITION_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # S3 / Oracle Cloud Object Storage (S3-compatible)
     S3_ENDPOINT_URL: str = ""

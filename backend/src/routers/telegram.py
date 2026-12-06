@@ -19,7 +19,10 @@ from src.models.user import User, UserRole
 from src.routers.requests import CreateRequestSchema
 from src.schemas.user import UserResponse
 from src.security import get_api_key
-from src.services.car_photo_recognition.orchestrator import enqueue_car_photo_recognition
+from src.services.car_photo_recognition.orchestrator import (
+    enforce_recognition_rate_limit,
+    enqueue_car_photo_recognition,
+)
 from src.services.s3 import S3StorageClient, get_s3_client
 from src.services.users import get_user_by_telegram_id, get_resident_contact_guard_users, log_user_activity
 from src.services.websocket_manager import manager
@@ -377,11 +380,13 @@ async def submit_car_photo_recognition(
     s3_client: S3StorageClient = Depends(get_s3_client),
 ):
     user = await get_user_by_telegram_id(telegram_id, db)
-    if not user or not (user.is_admin or user.is_superadmin):
+    if not user or user.role != UserRole.RESIDENT:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required",
+            detail="Resident access required",
         )
+
+    await enforce_recognition_rate_limit(redis, user.id)
 
     photo_bytes = await photo.read()
     if not photo_bytes:

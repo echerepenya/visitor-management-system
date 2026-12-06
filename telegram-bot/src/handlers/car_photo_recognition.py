@@ -17,14 +17,14 @@ router = Router()
 MEDIA_GROUP_LOCK_TTL_SECONDS = 30
 
 
-class IsAdminFilter(BaseFilter):
-    """Allows handler execution only for users with admin or superadmin privileges."""
+class IsResidentFilter(BaseFilter):
+    """Allows car photo recognition only for authorized residents (excluding guards)."""
 
     async def __call__(self, message: Message, state: FSMContext | None = None) -> bool:
         if state is None:
             return False
         state_data = await state.get_data()
-        return bool(state_data.get("is_admin") or state_data.get("is_superadmin"))
+        return state_data.get("role") == "resident"
 
 
 async def _safe_edit_status(status_msg: Message, text: str) -> None:
@@ -34,8 +34,8 @@ async def _safe_edit_status(status_msg: Message, text: str) -> None:
         logger.warning("Failed to edit recognition status message %s: %s", status_msg.message_id, exc)
 
 
-@router.message(StateFilter(None), F.photo, IsAdminFilter())
-async def handle_admin_car_photo(
+@router.message(StateFilter(None), F.photo, IsResidentFilter())
+async def handle_resident_car_photo(
     message: Message,
     bot: Bot,
     redis: Redis,
@@ -68,7 +68,11 @@ async def handle_admin_car_photo(
         await bot.download(largest_photo, destination=photo_buffer)
         photo_bytes = photo_buffer.getvalue()
         if not photo_bytes:
-            await _safe_edit_status(status_msg, "⚠️ Не вдалося завантажити фото з Telegram.")
+            await _safe_edit_status(
+                status_msg,
+                "⚠️ Не вдалося завантажити фото з Telegram.\n"
+                "✍️ Введіть номер авто вручну повідомленням у чат, щоб перевірити його звичайним способом.",
+            )
             return
 
         response = await api_client.post_multipart(
@@ -96,6 +100,14 @@ async def handle_admin_car_photo(
             )
             return
 
+        if response.status_code == 429:
+            await _safe_edit_status(
+                status_msg,
+                "⏳ Перевищено ліміт розпізнавання (5 фото на хвилину).\n"
+                "Спробуйте через хвилину або введіть номер авто вручну повідомленням у чат.",
+            )
+            return
+
         if response.status_code == 403:
             await _safe_edit_status(status_msg, "⛔️ Недостатньо прав для перевірки фото.")
             return
@@ -108,12 +120,14 @@ async def handle_admin_car_photo(
         )
         await _safe_edit_status(
             status_msg,
-            "⚠️ Не вдалося відправити фото на аналіз. Спробуйте пізніше.",
+            "⚠️ Сервіс розпізнавання тимчасово недоступний.\n"
+            "✍️ Введіть номер авто вручну повідомленням у чат, щоб перевірити його звичайним способом.",
         )
 
     except Exception as exc:
         logger.error("Failed to submit car photo recognition for user=%s: %s", message.from_user.id, exc)
         await _safe_edit_status(
             status_msg,
-            "⚠️ Виникла помилка під час відправки фото на аналіз. Спробуйте пізніше.",
+            "⚠️ Сервіс розпізнавання тимчасово недоступний.\n"
+            "✍️ Введіть номер авто вручну повідомленням у чат, щоб перевірити його звичайним способом.",
         )

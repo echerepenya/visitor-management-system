@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import logging
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -24,10 +23,10 @@ def _build_botocore_config(use_path_style: bool) -> Config:
     }
     # Oracle Cloud Object Storage S3-compatible endpoint rejects default crc32 checksum headers
     # introduced in newer botocore versions unless restricted to "when_required".
-    supported_params = inspect.signature(Config.__init__).parameters
-    if "request_checksum_calculation" in supported_params:
+    option_defaults = getattr(Config, "OPTION_DEFAULTS", {})
+    if "request_checksum_calculation" in option_defaults:
         kwargs["request_checksum_calculation"] = "when_required"
-    if "response_checksum_validation" in supported_params:
+    if "response_checksum_validation" in option_defaults:
         kwargs["response_checksum_validation"] = "when_required"
     return Config(**kwargs)
 

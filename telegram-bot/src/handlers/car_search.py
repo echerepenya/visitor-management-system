@@ -49,7 +49,11 @@ async def render_car_card(data: dict, user_data: dict):
     Формує текст та клавіатуру для картки автомобіля.
     Повертає (text, reply_markup)
     """
-    is_detailed_info_allowed = user_data.get("role") == "guard" or user_data.get("is_admin", False)
+    is_detailed_info_allowed = (
+        user_data.get("role") == "guard"
+        or user_data.get("is_admin", False)
+        or user_data.get("is_superadmin", False)
+    )
     info = data.get("info", {})
     plate = data.get("plate", "Невідомо")
 

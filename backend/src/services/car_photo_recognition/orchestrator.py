@@ -5,20 +5,21 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
 from src.database import AsyncSessionLocal, get_redis
 from src.models.car_photo_recognition import CarPhotoRecognitionTask
-from src.models.user import User
+from src.models.user import User, UserRole
 from src.schemas.car_photo_recognition import CarPhotoRecognitionCallbackPayload
 from src.services.car_photo_recognition.formatter import (
-    format_recognition_result_message,
+    format_recognition_fallback_message,
     format_recognition_timeout_message,
 )
 from src.services.car_photo_recognition.plate_matcher import (
     extract_normalized_plate_text,
-    lookup_plate_in_db,
+    lookup_car_search_card,
     select_best_plate,
 )
 from src.services.car_photo_recognition.task_store import (
@@ -33,23 +34,94 @@ logger = logging.getLogger(__name__)
 
 VMS_BOT_STREAM = "vms_stream"
 BOT_RESULT_EVENT = "car_photo_recognition_result"
+RATE_LIMIT_KEY_PREFIX = "car_photo_recognition:rate_limit"
 
 
-async def _publish_recognition_result_to_bot(
+async def enforce_recognition_rate_limit(redis: Redis, user_id: int) -> None:
+    max_requests = settings.CAR_RECOGNITION_RATE_LIMIT_MAX_REQUESTS
+    window_seconds = settings.CAR_RECOGNITION_RATE_LIMIT_WINDOW_SECONDS
+    rate_key = f"{RATE_LIMIT_KEY_PREFIX}:{user_id}"
+
+    current_count = await redis.incr(rate_key)
+    if current_count == 1:
+        await redis.expire(rate_key, window_seconds)
+
+    if current_count > max_requests:
+        ttl = await redis.ttl(rate_key)
+        if ttl == -1:
+            await redis.expire(rate_key, window_seconds)
+            ttl = window_seconds
+        headers = {"Retry-After": str(max(int(ttl), 1))} if ttl and ttl > 0 else None
+        logger.warning(
+            "Car photo recognition rate limit exceeded for user_id=%s (%d/%d in %ds)",
+            user_id,
+            current_count,
+            max_requests,
+            window_seconds,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded ({max_requests} photos per {window_seconds}s)",
+            headers=headers,
+        )
+
+
+def _is_detailed_info_allowed(user: User | None) -> bool:
+    if user is None:
+        return False
+    return bool(user.role == UserRole.GUARD or user.is_admin or user.is_superadmin)
+
+
+def _serialize_requester(user: User | None, fallback_chat_id: int) -> dict:
+    if user is None:
+        return {
+            "telegram_id": fallback_chat_id,
+            "role": UserRole.RESIDENT.value,
+            "is_admin": False,
+            "is_superadmin": False,
+        }
+    return {
+        "telegram_id": user.telegram_id or fallback_chat_id,
+        "role": user.role.value if hasattr(user.role, "value") else str(user.role),
+        "is_admin": bool(user.is_admin),
+        "is_superadmin": bool(user.is_superadmin),
+    }
+
+
+async def _publish_recognition_event_to_bot(
     redis: Redis,
     *,
     task_id: str,
     chat_id: int,
     status_message_id: int,
-    text: str,
+    outcome: str,
+    text: str | None = None,
+    car_search_result: dict | None = None,
+    requester: dict | None = None,
+    plate: str | None = None,
+    confidence: float | None = None,
+    processing_time_ms: int | None = None,
 ) -> None:
-    event_data = {
+    event_data: dict = {
         "event": BOT_RESULT_EVENT,
         "task_id": task_id,
         "chat_id": chat_id,
         "status_message_id": status_message_id,
-        "text": text,
+        "outcome": outcome,
     }
+    if text is not None:
+        event_data["text"] = text
+    if car_search_result is not None:
+        event_data["car_search_result"] = car_search_result
+    if requester is not None:
+        event_data["requester"] = requester
+    if plate is not None:
+        event_data["plate"] = plate
+    if confidence is not None:
+        event_data["confidence"] = confidence
+    if processing_time_ms is not None:
+        event_data["processing_time_ms"] = processing_time_ms
+
     await redis.xadd(VMS_BOT_STREAM, {"payload": json.dumps(event_data)})
 
 
@@ -144,32 +216,57 @@ async def process_recognition_callback(
         )
         return {"status": "duplicate", "task_id": payload.task_id}
 
+    requester_user = (
+        await db.execute(select(User).where(User.id == task.user_id))
+    ).scalars().first()
+    detailed_allowed = _is_detailed_info_allowed(requester_user)
+    is_admin_requester = bool(
+        requester_user and (requester_user.is_admin or requester_user.is_superadmin)
+    )
+
     min_confidence = settings.CAR_RECOGNITION_MIN_CONFIDENCE
-    lookup_result = None
-    if (
+    is_plate_confidently_recognized = bool(
         payload.status == "completed"
         and payload.has_vehicle
         and best_plate is not None
         and best_plate_text
         and best_plate.confidence >= min_confidence
-    ):
-        lookup_result = await lookup_plate_in_db(db, best_plate_text)
-
-    message_text = format_recognition_result_message(
-        payload,
-        best_plate=best_plate,
-        lookup_result=lookup_result,
-        min_confidence=min_confidence,
-        include_diagnostics=True,
     )
 
-    await _publish_recognition_result_to_bot(
-        redis,
-        task_id=task.task_id,
-        chat_id=task.chat_id,
-        status_message_id=task.status_message_id,
-        text=message_text,
-    )
+    if is_plate_confidently_recognized and best_plate_text is not None:
+        car_search_result = await lookup_car_search_card(
+            db,
+            best_plate_text,
+            include_detailed_info=detailed_allowed,
+        )
+        await _publish_recognition_event_to_bot(
+            redis,
+            task_id=task.task_id,
+            chat_id=task.chat_id,
+            status_message_id=task.status_message_id,
+            outcome="recognized",
+            car_search_result=car_search_result,
+            requester=_serialize_requester(requester_user, task.chat_id),
+            plate=best_plate_text,
+            confidence=best_plate_confidence,
+            processing_time_ms=payload.processing_time_ms,
+        )
+    else:
+        fallback_text = format_recognition_fallback_message(
+            payload,
+            best_plate=best_plate,
+            min_confidence=min_confidence,
+            include_diagnostics=is_admin_requester,
+        )
+        await _publish_recognition_event_to_bot(
+            redis,
+            task_id=task.task_id,
+            chat_id=task.chat_id,
+            status_message_id=task.status_message_id,
+            outcome="fallback",
+            text=fallback_text,
+            processing_time_ms=payload.processing_time_ms,
+        )
 
     logger.info(
         "Processed car photo recognition callback for task_id=%s (status=%s, plate=%s, confidence=%s)",
@@ -191,11 +288,12 @@ async def check_timed_out_recognition_tasks() -> list[CarPhotoRecognitionTask]:
         timeout_text = format_recognition_timeout_message()
         for task in expired_tasks:
             try:
-                await _publish_recognition_result_to_bot(
+                await _publish_recognition_event_to_bot(
                     redis,
                     task_id=task.task_id,
                     chat_id=task.chat_id,
                     status_message_id=task.status_message_id,
+                    outcome="fallback",
                     text=timeout_text,
                 )
             except Exception as exc:
