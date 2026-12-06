@@ -3,17 +3,19 @@ import logging
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import Message
 
+from src.api import api_client
+from src.handlers.broadcast import format_guard_broadcast_html
 from src.handlers.car_search import (
     CAR_MESSAGE_KEYBOARD_EXPIRATION_SECONDS,
     remove_expired_keyboard,
     render_car_card,
 )
-from src.keyboards import kb_guard_dashboard
+from src.keyboards import build_broadcast_delete_keyboard, kb_guard_dashboard
 
 logger = logging.getLogger(__name__)
 
@@ -202,3 +204,284 @@ async def notify_car_photo_recognition_result(bot: Bot, data: dict, storage: Red
         text=text,
         parse_mode=None,
     )
+
+
+BROADCAST_SEND_DELAY_SECONDS = 0.05
+_background_broadcast_tasks: set[asyncio.Task] = set()
+
+
+async def _update_broadcast_status(
+    broadcast_id: int,
+    *,
+    status: str,
+    sent_count: int,
+    failed_count: int,
+    deliveries: list[dict[str, int]] | None = None,
+) -> None:
+    payload: dict = {
+        "status": status,
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+    }
+    if deliveries:
+        payload["deliveries"] = deliveries
+
+    try:
+        response = await api_client.patch(
+            f"/telegram/broadcast/{broadcast_id}/status",
+            json=payload,
+        )
+        if response.status_code != 200:
+            logger.warning(
+                "Failed to update broadcast %s status to %s: %s %s",
+                broadcast_id,
+                status,
+                response.status_code,
+                response.text,
+            )
+    except Exception as exc:
+        logger.warning("Error updating broadcast %s status to %s: %s", broadcast_id, status, exc)
+
+
+async def _send_broadcast_to_recipient(bot: Bot, chat_id: int, formatted_html: str) -> int | None:
+    for attempt in range(2):
+        try:
+            sent = await bot.send_message(
+                chat_id=chat_id,
+                text=formatted_html,
+                parse_mode=ParseMode.HTML,
+            )
+            return getattr(sent, "message_id", None)
+        except TelegramRetryAfter as exc:
+            if attempt == 0:
+                logger.warning(
+                    "Rate limited while broadcasting to %s; retrying after %ss",
+                    chat_id,
+                    exc.retry_after,
+                )
+                await asyncio.sleep(exc.retry_after)
+                continue
+            logger.warning("Broadcast to %s failed after retry: %s", chat_id, exc)
+            return None
+        except (TelegramForbiddenError, TelegramBadRequest) as exc:
+            logger.warning("Broadcast delivery failed for %s: %s", chat_id, exc)
+            return None
+        except Exception as exc:
+            logger.warning("Unexpected error delivering broadcast to %s: %s", chat_id, exc)
+            return None
+    return None
+
+
+async def process_guard_broadcast(bot: Bot, data: dict) -> None:
+    broadcast_id = data.get("broadcast_id")
+    sender_telegram_id = data.get("sender_telegram_id")
+    raw_text = data.get("text")
+    recipient_ids = data.get("recipient_telegram_ids") or []
+
+    if not broadcast_id or not raw_text:
+        logger.warning("Incomplete guard_broadcast event: %s", data)
+        return
+
+    formatted_html = format_guard_broadcast_html(raw_text)
+    sent_count = 0
+    failed_count = 0
+    deliveries: list[dict[str, int]] = []
+
+    await _update_broadcast_status(
+        broadcast_id,
+        status="in_progress",
+        sent_count=0,
+        failed_count=0,
+    )
+
+    try:
+        for index, recipient_id in enumerate(recipient_ids):
+            message_id = await _send_broadcast_to_recipient(bot, recipient_id, formatted_html)
+            if message_id is not None:
+                sent_count += 1
+                deliveries.append(
+                    {
+                        "recipient_telegram_id": recipient_id,
+                        "message_id": message_id,
+                    }
+                )
+            else:
+                failed_count += 1
+
+            if BROADCAST_SEND_DELAY_SECONDS > 0 and index < len(recipient_ids) - 1:
+                await asyncio.sleep(BROADCAST_SEND_DELAY_SECONDS)
+
+        final_status = "completed"
+    except Exception as exc:
+        logger.error("Fatal error processing broadcast %s: %s", broadcast_id, exc)
+        final_status = "failed"
+
+    await _update_broadcast_status(
+        broadcast_id,
+        status=final_status,
+        sent_count=sent_count,
+        failed_count=failed_count,
+        deliveries=deliveries,
+    )
+
+    if sender_telegram_id:
+        total = len(recipient_ids)
+        header = (
+            f"✅ <b>Розсилку #{broadcast_id} завершено</b>"
+            if final_status == "completed"
+            else f"⚠️ <b>Розсилку #{broadcast_id} перервано через помилку</b>"
+        )
+        summary = (
+            f"{header}\n\n"
+            f"Доставлено: <b>{sent_count}</b> / {total}\n"
+            f"Не доставлено: <b>{failed_count}</b>"
+        )
+        reply_markup = build_broadcast_delete_keyboard(broadcast_id) if sent_count > 0 else None
+        try:
+            await bot.send_message(
+                chat_id=sender_telegram_id,
+                text=summary,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to send broadcast %s summary to sender %s: %s",
+                broadcast_id,
+                sender_telegram_id,
+                exc,
+            )
+
+
+async def notify_guard_broadcast(bot: Bot, data: dict, storage: RedisStorage) -> None:
+    task = asyncio.create_task(process_guard_broadcast(bot, data))
+    _background_broadcast_tasks.add(task)
+    task.add_done_callback(_background_broadcast_tasks.discard)
+
+
+async def _update_broadcast_delete_status(
+    broadcast_id: int,
+    *,
+    deleted_count: int,
+    delete_failed_count: int,
+    deleted_recipient_ids: list[int],
+) -> None:
+    try:
+        response = await api_client.patch(
+            f"/telegram/broadcast/{broadcast_id}/delete-status",
+            json={
+                "deleted_count": deleted_count,
+                "delete_failed_count": delete_failed_count,
+                "deleted_recipient_ids": deleted_recipient_ids,
+            },
+        )
+        if response.status_code != 200:
+            logger.warning(
+                "Failed to update broadcast %s delete status: %s %s",
+                broadcast_id,
+                response.status_code,
+                response.text,
+            )
+    except Exception as exc:
+        logger.warning("Error updating broadcast %s delete status: %s", broadcast_id, exc)
+
+
+async def _delete_broadcast_message(bot: Bot, chat_id: int, message_id: int) -> bool:
+    for attempt in range(2):
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+            return True
+        except TelegramRetryAfter as exc:
+            if attempt == 0:
+                logger.warning(
+                    "Rate limited while deleting broadcast msg %s in chat %s; retrying after %ss",
+                    message_id,
+                    chat_id,
+                    exc.retry_after,
+                )
+                await asyncio.sleep(exc.retry_after)
+                continue
+            logger.warning(
+                "Deleting broadcast msg %s in chat %s failed after retry: %s",
+                message_id,
+                chat_id,
+                exc,
+            )
+            return False
+        except (TelegramForbiddenError, TelegramBadRequest) as exc:
+            logger.warning("Could not delete broadcast msg %s in chat %s: %s", message_id, chat_id, exc)
+            return False
+        except Exception as exc:
+            logger.warning(
+                "Unexpected error deleting broadcast msg %s in chat %s: %s",
+                message_id,
+                chat_id,
+                exc,
+            )
+            return False
+    return False
+
+
+async def process_guard_broadcast_delete(bot: Bot, data: dict) -> None:
+    broadcast_id = data.get("broadcast_id")
+    requester_telegram_id = data.get("requester_telegram_id")
+    deliveries = data.get("deliveries") or []
+
+    if not broadcast_id:
+        logger.warning("Incomplete guard_broadcast_delete event: %s", data)
+        return
+
+    deleted_count = 0
+    delete_failed_count = 0
+    deleted_recipient_ids: list[int] = []
+
+    for index, item in enumerate(deliveries):
+        chat_id = item.get("chat_id")
+        message_id = item.get("message_id")
+        if chat_id is None or message_id is None:
+            delete_failed_count += 1
+            continue
+
+        deleted = await _delete_broadcast_message(bot, chat_id, message_id)
+        if deleted:
+            deleted_count += 1
+            deleted_recipient_ids.append(chat_id)
+        else:
+            delete_failed_count += 1
+
+        if BROADCAST_SEND_DELAY_SECONDS > 0 and index < len(deliveries) - 1:
+            await asyncio.sleep(BROADCAST_SEND_DELAY_SECONDS)
+
+    await _update_broadcast_delete_status(
+        broadcast_id,
+        deleted_count=deleted_count,
+        delete_failed_count=delete_failed_count,
+        deleted_recipient_ids=deleted_recipient_ids,
+    )
+
+    if requester_telegram_id:
+        total = len(deliveries)
+        summary = (
+            f"🗑 <b>Видалення розсилки #{broadcast_id} завершено</b>\n\n"
+            f"Видалено: <b>{deleted_count}</b> / {total}\n"
+            f"Не вдалося видалити: <b>{delete_failed_count}</b>"
+        )
+        try:
+            await bot.send_message(
+                chat_id=requester_telegram_id,
+                text=summary,
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to send broadcast %s deletion summary to %s: %s",
+                broadcast_id,
+                requester_telegram_id,
+                exc,
+            )
+
+
+async def notify_guard_broadcast_delete(bot: Bot, data: dict, storage: RedisStorage) -> None:
+    task = asyncio.create_task(process_guard_broadcast_delete(bot, data))
+    _background_broadcast_tasks.add(task)
+    task.add_done_callback(_background_broadcast_tasks.discard)

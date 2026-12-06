@@ -38,6 +38,8 @@ kb_additional_services = ReplyKeyboardMarkup(
     input_field_placeholder="Більше..."
 )
 
+GUARD_BROADCAST_BUTTON_TEXT = "📢 Написати всім мешканцям"
+
 kb_main_guard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🚗 Чия це машина?")],
@@ -45,6 +47,35 @@ kb_main_guard = ReplyKeyboardMarkup(
     resize_keyboard=True,
     input_field_placeholder="Введіть номер авто для пошуку..."
 )
+
+kb_main_guard_admin = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="🚗 Чия це машина?")],
+        [KeyboardButton(text=GUARD_BROADCAST_BUTTON_TEXT)],
+    ],
+    resize_keyboard=True,
+    input_field_placeholder="Введіть номер авто для пошуку..."
+)
+
+
+def get_guard_keyboard(
+    user_data: dict | None = None,
+    *,
+    is_admin: bool = False,
+    is_superadmin: bool = False,
+) -> ReplyKeyboardMarkup:
+    has_admin_access = bool(is_admin or is_superadmin)
+    if user_data:
+        has_admin_access = has_admin_access or bool(
+            user_data.get("is_admin") or user_data.get("is_superadmin")
+        )
+    return kb_main_guard_admin if has_admin_access else kb_main_guard
+
+
+def get_user_main_keyboard(user_data: dict | None) -> ReplyKeyboardMarkup:
+    if user_data and user_data.get("role") == "guard":
+        return get_guard_keyboard(user_data)
+    return kb_main
 
 
 # 3. Visitor type selection
@@ -119,6 +150,68 @@ class CancelCB(CallbackData, prefix="cancel_msg"):
 class ReplySenderCB(CallbackData, prefix="reply_sender"):
     sender_id: int
     plate: str
+
+
+class BroadcastActionCB(CallbackData, prefix="broadcast"):
+    action: str
+
+
+class BroadcastDeleteCB(CallbackData, prefix="bcast_del"):
+    action: str
+    broadcast_id: int
+
+
+def build_broadcast_confirm_keyboard(recipients_count: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"✅ Надіслати ({recipients_count})",
+                    callback_data=BroadcastActionCB(action="send").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✏️ Змінити текст",
+                    callback_data=BroadcastActionCB(action="edit").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="❌ Скасувати",
+                    callback_data=BroadcastActionCB(action="cancel").pack(),
+                ),
+            ],
+        ]
+    )
+
+
+def build_broadcast_delete_keyboard(broadcast_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🗑 Видалити у всіх",
+                    callback_data=BroadcastDeleteCB(action="ask", broadcast_id=broadcast_id).pack(),
+                )
+            ]
+        ]
+    )
+
+
+def build_broadcast_delete_confirm_keyboard(broadcast_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="⚠️ Так, видалити у всіх",
+                    callback_data=BroadcastDeleteCB(action="confirm", broadcast_id=broadcast_id).pack(),
+                ),
+                InlineKeyboardButton(
+                    text="↩️ Скасувати",
+                    callback_data=BroadcastDeleteCB(action="cancel", broadcast_id=broadcast_id).pack(),
+                ),
+            ]
+        ]
+    )
 
 
 MESSAGES_MAP = {

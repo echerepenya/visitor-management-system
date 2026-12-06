@@ -20,7 +20,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from src.config import settings
 from src.keyboards import ContactOwnerCB, ReplySenderCB, SendMsgCB, MESSAGES_MAP, CancelCB, SelectCarCB, kb_cancel, \
-    kb_main_guard
+    get_guard_keyboard
 from src.states import SecurityState
 from src.translations import REQUEST_TYPE_TRANSLATION
 
@@ -223,8 +223,12 @@ async def guard_full_search_start(message: Message, state: FSMContext):
 # 2. Охоронець натискає "❌ Скасувати" в режимі повного пошуку
 @router.message(StateFilter(SecurityState.waiting_for_full_search), F.text == "❌ Скасувати")
 async def guard_full_search_cancel(message: Message, state: FSMContext):
+    user_data = await state.get_data()
     await state.set_state(None)
-    await message.answer("Пошук скасовано. Повернуто в режим контролю в'їзду.", reply_markup=kb_main_guard)
+    await message.answer(
+        "Пошук скасовано. Повернуто в режим контролю в'їзду.",
+        reply_markup=get_guard_keyboard(user_data),
+    )
 
 
 # 3. Охоронець ввів номер у режимі "Чия це машина?" (Стейт активний)
@@ -235,9 +239,10 @@ async def guard_full_search_execute(message: Message, state: FSMContext):
         await message.answer("Це не схоже на номер авто. Введіть від 3 до 15 символів:")
         return
 
+    user_data = await state.get_data()
     await state.set_state(None)
 
-    await message.answer("✅ Перемикаюсь на контроль в'їзду...", reply_markup=kb_main_guard)
+    await message.answer("✅ Перемикаюсь на контроль в'їзду...", reply_markup=get_guard_keyboard(user_data))
 
     await perform_car_search(message, state, cleaned, search_mode="full")
 

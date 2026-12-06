@@ -66,7 +66,11 @@ class BackendAPI:
     @classmethod
     async def put(cls, endpoint: str, **kwargs) -> httpx.Response:
         return await cls.request("PUT", endpoint, **kwargs)
-        
+
+    @classmethod
+    async def patch(cls, endpoint: str, **kwargs) -> httpx.Response:
+        return await cls.request("PATCH", endpoint, **kwargs)
+
     @classmethod
     async def delete(cls, endpoint: str, **kwargs) -> httpx.Response:
         return await cls.request("DELETE", endpoint, **kwargs)

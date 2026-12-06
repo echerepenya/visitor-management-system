@@ -14,3 +14,8 @@ class SecurityState(StatesGroup):
 
 class ParkingState(StatesGroup):
     waiting_for_plate = State()
+
+
+class BroadcastState(StatesGroup):
+    waiting_for_text = State()
+    waiting_for_confirmation = State()

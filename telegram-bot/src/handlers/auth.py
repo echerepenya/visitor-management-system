@@ -13,7 +13,7 @@ from aiogram.types import (
 )
 
 from src.config import settings
-from src.keyboards import kb_auth, kb_main, kb_guard_dashboard, kb_main_guard
+from src.keyboards import kb_auth, kb_main, kb_guard_dashboard, get_guard_keyboard
 
 router = Router()
 
@@ -82,10 +82,14 @@ async def handle_contact(message: Message, state: FSMContext):
             )
 
             if role == 'guard':
+                guard_kb = get_guard_keyboard(
+                    is_admin=bool(data.get('is_admin', False)),
+                    is_superadmin=bool(data.get('is_superadmin', False)),
+                )
                 await message.answer(
                     f"✅ **Авторизація успішна!**\n\n"
                     f"👤 **{data.get('name')}**",
-                    reply_markup=kb_main_guard
+                    reply_markup=guard_kb
                 )
 
                 await message.answer(

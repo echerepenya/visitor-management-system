@@ -17,6 +17,7 @@ from src.scheduler import start_scheduler, scheduler
 from src.security import authentication_backend, get_password_hash
 from src.admin.apartment_admin import ApartmentAdmin
 from src.admin.audit_log_admin import AuditLogAdmin
+from src.admin.broadcast_admin import BroadcastAdmin
 from src.admin.building_admin import BuildingAdmin
 from src.admin.car_admin import CarAdmin
 from src.admin.parking_admin import GuestParkingAdmin
@@ -112,4 +113,5 @@ admin.add_view(SuperUserAdmin)
 admin.add_view(CarAdmin)
 admin.add_view(RequestAdmin)
 admin.add_view(GuestParkingAdmin)
+admin.add_view(BroadcastAdmin)
 admin.add_view(AuditLogAdmin)

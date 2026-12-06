@@ -28,6 +28,11 @@ _PG_DB = "test"
 
 @pytest.fixture(scope="session")
 def postgres_dsn():
+    external_dsn = os.getenv("TEST_POSTGRES_DSN")
+    if external_dsn:
+        yield external_dsn
+        return
+
     container_name = f"vms-test-pg-{uuid.uuid4().hex[:8]}"
     subprocess.run(
         [

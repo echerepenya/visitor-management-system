@@ -17,8 +17,28 @@ from src.models.car import Car
 from src.models.request import GuestRequest, RequestType, RequestStatus
 from src.models.user import User, UserRole
 from src.routers.requests import CreateRequestSchema
+from src.schemas.broadcast import (
+    BroadcastCreateRequest,
+    BroadcastCreateResponse,
+    BroadcastDeleteRequest,
+    BroadcastDeleteResponse,
+    BroadcastDeleteStatusUpdateRequest,
+    BroadcastDeleteStatusUpdateResponse,
+    BroadcastPreviewRequest,
+    BroadcastPreviewResponse,
+    BroadcastStatusUpdateRequest,
+    BroadcastStatusUpdateResponse,
+)
 from src.schemas.user import UserResponse
 from src.security import get_api_key
+from src.services.broadcast import (
+    count_broadcast_recipients,
+    create_and_enqueue_broadcast,
+    get_authorized_broadcast_sender,
+    request_broadcast_deletion,
+    update_broadcast_delete_status,
+    update_broadcast_status,
+)
 from src.services.car_photo_recognition.orchestrator import (
     enforce_recognition_rate_limit,
     enqueue_car_photo_recognition,
@@ -413,3 +433,111 @@ async def submit_car_photo_recognition(
 
     await log_user_activity(db, user.id, "car_photo_recognition", {"task_id": task.task_id})
     return {"status": "queued", "task_id": task.task_id}
+
+
+@router.post("/broadcast/preview", response_model=BroadcastPreviewResponse)
+async def preview_guard_broadcast(
+    payload: BroadcastPreviewRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    sender = await get_authorized_broadcast_sender(db, payload.telegram_id)
+    recipients_count = await count_broadcast_recipients(db)
+    return BroadcastPreviewResponse(
+        allowed=True,
+        recipients_count=recipients_count,
+        is_admin=bool(sender.is_admin),
+        is_superadmin=bool(sender.is_superadmin),
+    )
+
+
+@router.post("/broadcast", response_model=BroadcastCreateResponse, status_code=status.HTTP_201_CREATED)
+async def create_guard_broadcast(
+    payload: BroadcastCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
+    sender = await get_authorized_broadcast_sender(db, payload.telegram_id)
+    broadcast = await create_and_enqueue_broadcast(
+        db=db,
+        redis=redis,
+        sender=sender,
+        text=payload.text,
+    )
+    return BroadcastCreateResponse(
+        id=broadcast.id,
+        status=broadcast.status,
+        total_recipients=broadcast.total_recipients,
+    )
+
+
+@router.patch("/broadcast/{broadcast_id}/status", response_model=BroadcastStatusUpdateResponse)
+async def update_guard_broadcast_status(
+    broadcast_id: int,
+    payload: BroadcastStatusUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    broadcast = await update_broadcast_status(
+        db=db,
+        broadcast_id=broadcast_id,
+        status_value=payload.status,
+        sent_count=payload.sent_count,
+        failed_count=payload.failed_count,
+        deliveries=payload.deliveries,
+    )
+    return BroadcastStatusUpdateResponse(
+        id=broadcast.id,
+        status=broadcast.status,
+        total_recipients=broadcast.total_recipients,
+        sent_count=broadcast.sent_count,
+        failed_count=broadcast.failed_count,
+        completed_at=broadcast.completed_at,
+    )
+
+
+@router.post(
+    "/broadcast/{broadcast_id}/delete",
+    response_model=BroadcastDeleteResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def delete_guard_broadcast(
+    broadcast_id: int,
+    payload: BroadcastDeleteRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
+    requester = await get_authorized_broadcast_sender(db, payload.telegram_id)
+    broadcast, total_to_delete = await request_broadcast_deletion(
+        db=db,
+        redis=redis,
+        broadcast_id=broadcast_id,
+        requester=requester,
+    )
+    return BroadcastDeleteResponse(
+        id=broadcast.id,
+        status="deleting" if total_to_delete > 0 else "deleted",
+        total_to_delete=total_to_delete,
+    )
+
+
+@router.patch(
+    "/broadcast/{broadcast_id}/delete-status",
+    response_model=BroadcastDeleteStatusUpdateResponse,
+)
+async def update_guard_broadcast_delete_status(
+    broadcast_id: int,
+    payload: BroadcastDeleteStatusUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    broadcast = await update_broadcast_delete_status(
+        db=db,
+        broadcast_id=broadcast_id,
+        deleted_count=payload.deleted_count,
+        delete_failed_count=payload.delete_failed_count,
+        deleted_recipient_ids=payload.deleted_recipient_ids,
+    )
+    return BroadcastDeleteStatusUpdateResponse(
+        id=broadcast.id,
+        deleted_count=broadcast.deleted_count,
+        delete_failed_count=broadcast.delete_failed_count,
+        deleted_at=broadcast.deleted_at,
+    )

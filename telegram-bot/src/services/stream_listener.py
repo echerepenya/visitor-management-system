@@ -10,6 +10,8 @@ from src.config import settings
 from src.handlers.auth import force_logout_user
 from src.handlers.notify import (
     notify_car_photo_recognition_result,
+    notify_guard_broadcast,
+    notify_guard_broadcast_delete,
     notify_guards,
     notify_parking_created,
     notify_resident_closed,
@@ -28,6 +30,8 @@ handlers = {
     "request_expired": notify_resident_expired,
     "user_deleted": force_logout_user,
     "car_photo_recognition_result": notify_car_photo_recognition_result,
+    "guard_broadcast": notify_guard_broadcast,
+    "guard_broadcast_delete": notify_guard_broadcast_delete,
 }
 
 
