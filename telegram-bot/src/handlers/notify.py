@@ -1,5 +1,8 @@
 import asyncio
+import html
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
@@ -9,15 +12,22 @@ from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import Message
 
 from src.api import api_client
+from src.config import settings
 from src.handlers.broadcast import format_guard_broadcast_html
 from src.handlers.car_search import (
     CAR_MESSAGE_KEYBOARD_EXPIRATION_SECONDS,
     remove_expired_keyboard,
     render_car_card,
 )
-from src.keyboards import build_broadcast_delete_keyboard, kb_guard_dashboard
+from src.keyboards import (
+    build_broadcast_delete_keyboard,
+    build_car_complaint_start_keyboard,
+    kb_guard_dashboard,
+)
 
 logger = logging.getLogger(__name__)
+
+CAR_COMPLAINT_KEYBOARD_EXPIRATION_SECONDS = 900
 
 
 async def notify_guards(bot: Bot, data: dict, storage: RedisStorage):
@@ -171,6 +181,19 @@ async def notify_car_photo_recognition_result(bot: Bot, data: dict, storage: Red
             await storage.update_data(key=storage_key, data={"last_search_msg_id": None})
 
         text, reply_markup = await render_car_card(data["car_search_result"], requester)
+        keyboard_expiration_seconds = CAR_MESSAGE_KEYBOARD_EXPIRATION_SECONDS
+
+        if not data["car_search_result"].get("found"):
+            complaint_eligible = data.get("complaint_eligible")
+            complaint_hint = data.get("complaint_hint")
+            task_id = data.get("task_id")
+
+            if complaint_eligible is True and task_id:
+                reply_markup = build_car_complaint_start_keyboard(str(task_id))
+                keyboard_expiration_seconds = CAR_COMPLAINT_KEYBOARD_EXPIRATION_SECONDS
+            elif complaint_eligible is False and complaint_hint:
+                text = f"{text}\n\n{complaint_hint}"
+
         delivered_msg_id = await _deliver_recognition_message(
             bot,
             chat_id=chat_id,
@@ -187,7 +210,7 @@ async def notify_car_photo_recognition_result(bot: Bot, data: dict, storage: Red
                     bot,
                     chat_id,
                     delivered_msg_id,
-                    CAR_MESSAGE_KEYBOARD_EXPIRATION_SECONDS,
+                    keyboard_expiration_seconds,
                 )
             )
         return
@@ -485,3 +508,81 @@ async def notify_guard_broadcast_delete(bot: Bot, data: dict, storage: RedisStor
     task = asyncio.create_task(process_guard_broadcast_delete(bot, data))
     _background_broadcast_tasks.add(task)
     task.add_done_callback(_background_broadcast_tasks.discard)
+
+
+def _format_complaint_datetime(raw_iso: str | None) -> str:
+    if not raw_iso:
+        return "невідомо"
+    try:
+        dt = datetime.fromisoformat(raw_iso)
+        return dt.astimezone(ZoneInfo(settings.TZ)).strftime("%d.%m.%Y %H:%M")
+    except (ValueError, TypeError):
+        return "невідомо"
+
+
+def format_new_car_complaint_html(data: dict) -> str:
+    complaint_id = data.get("complaint_id")
+    plate = html.escape(str(data.get("plate_number") or "Невідомо"))
+    time_str = html.escape(_format_complaint_datetime(data.get("reported_at")))
+
+    reporter_name = data.get("reporter_name")
+    reporter_phone = data.get("reporter_phone")
+    reporter_address = data.get("reporter_address")
+
+    reporter_parts: list[str] = []
+    if reporter_name:
+        reporter_parts.append(html.escape(str(reporter_name)))
+    if reporter_phone:
+        safe_phone = f"<code>{html.escape(str(reporter_phone))}</code>"
+        reporter_parts.append(f"({safe_phone})" if reporter_parts else safe_phone)
+    reporter_line = " ".join(reporter_parts) if reporter_parts else "Невідомо"
+
+    lines = [
+        f"🚨 <b>Нова скарга на незареєстроване авто #{complaint_id}</b>",
+        "",
+        f"🚗 Номер: <code>{plate}</code>",
+        f"🕒 Час: {time_str}",
+        f"👤 Мешканець: {reporter_line}",
+    ]
+    if reporter_address:
+        lines.append(f"🏠 Адреса: {html.escape(str(reporter_address))}")
+
+    return "\n".join(lines)
+
+
+async def notify_new_car_complaint(bot: Bot, data: dict, storage: RedisStorage) -> None:
+    recipient_ids = data.get("recipient_telegram_ids") or []
+    if not recipient_ids:
+        return
+
+    caption = format_new_car_complaint_html(data)
+    photo_url = data.get("photo_url")
+
+    for tg_id in recipient_ids:
+        if photo_url:
+            try:
+                await bot.send_photo(
+                    chat_id=tg_id,
+                    photo=photo_url,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                )
+                continue
+            except TelegramForbiddenError as exc:
+                logger.warning("Cannot send car complaint photo to %s (forbidden): %s", tg_id, exc)
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "Failed to send car complaint photo to %s (%s), falling back to text",
+                    tg_id,
+                    exc,
+                )
+
+        try:
+            await bot.send_message(
+                chat_id=tg_id,
+                text=caption,
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as exc:
+            logger.warning("Failed to send car complaint text notification to %s: %s", tg_id, exc)

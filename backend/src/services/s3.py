@@ -16,6 +16,11 @@ def build_car_photo_s3_key(task_id: str, now: datetime | None = None) -> str:
     return f"car-recognition/{dt:%Y}/{dt:%m}/{task_id}.jpg"
 
 
+def build_car_complaint_s3_key(complaint_id: int, now: datetime | None = None) -> str:
+    dt = now or datetime.now(timezone.utc)
+    return f"claims/{dt:%Y}/{dt:%m}/{complaint_id}.jpg"
+
+
 def _build_botocore_config(use_path_style: bool) -> Config:
     kwargs: dict = {
         "signature_version": "s3v4",
@@ -85,6 +90,48 @@ class S3StorageClient:
         await asyncio.to_thread(self._put_object_sync, key, data, content_type)
         logger.info("Uploaded %d bytes to s3://%s/%s", len(data), self.bucket, key)
         return key
+
+    def _copy_object_sync(
+        self,
+        source_key: str,
+        dest_key: str,
+        source_bucket: str | None = None,
+    ) -> None:
+        client = self._get_client()
+        client.copy_object(
+            Bucket=self.bucket,
+            Key=dest_key,
+            CopySource={
+                "Bucket": source_bucket or self.bucket,
+                "Key": source_key,
+            },
+        )
+
+    async def copy_object(
+        self,
+        source_key: str,
+        dest_key: str,
+        *,
+        source_bucket: str | None = None,
+    ) -> str:
+        src_bucket = source_bucket or self.bucket
+        await asyncio.to_thread(self._copy_object_sync, source_key, dest_key, src_bucket)
+        logger.info("Copied s3://%s/%s -> s3://%s/%s", src_bucket, source_key, self.bucket, dest_key)
+        return dest_key
+
+    def generate_presigned_url(
+        self,
+        key: str,
+        *,
+        expires_in: int = 900,
+        bucket: str | None = None,
+    ) -> str:
+        client = self._get_client()
+        return client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket or self.bucket, "Key": key},
+            ExpiresIn=expires_in,
+        )
 
 
 @lru_cache(maxsize=1)

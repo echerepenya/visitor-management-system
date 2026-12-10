@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, ForeignKey
+from sqlalchemy import Column, ForeignKey, Integer, JSON
 from sqlalchemy.orm import relationship
 
 from src.database import Base
@@ -11,5 +11,11 @@ class SystemSettings(Base):
     guest_parking_spots = Column(Integer, default=11, nullable=False)
     guest_parking_spots_offset = Column(Integer, default=0, nullable=False)
     guest_parking_post_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    complaint_recipient_ids = Column(
+        JSON,
+        default=list,
+        server_default="[]",
+        nullable=False,
+    )
 
     guest_parking_post = relationship("User")

@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
@@ -29,6 +29,12 @@ from src.schemas.broadcast import (
     BroadcastStatusUpdateRequest,
     BroadcastStatusUpdateResponse,
 )
+from src.schemas.car_complaint import (
+    CarComplaintCreateRequest,
+    CarComplaintCreateResponse,
+    CarComplaintPreviewRequest,
+    CarComplaintPreviewResponse,
+)
 from src.schemas.user import UserResponse
 from src.security import get_api_key
 from src.services.broadcast import (
@@ -38,6 +44,10 @@ from src.services.broadcast import (
     request_broadcast_deletion,
     update_broadcast_delete_status,
     update_broadcast_status,
+)
+from src.services.car_complaints import (
+    create_car_complaint,
+    preview_car_complaint,
 )
 from src.services.car_photo_recognition.orchestrator import (
     enforce_recognition_rate_limit,
@@ -541,3 +551,38 @@ async def update_guard_broadcast_delete_status(
         delete_failed_count=broadcast.delete_failed_count,
         deleted_at=broadcast.deleted_at,
     )
+
+
+@router.post("/car-complaints/preview", response_model=CarComplaintPreviewResponse)
+async def preview_resident_car_complaint(
+    payload: CarComplaintPreviewRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    return await preview_car_complaint(
+        db,
+        telegram_id=payload.telegram_id,
+        task_id=payload.task_id,
+    )
+
+
+@router.post("/car-complaints", response_model=CarComplaintCreateResponse)
+async def create_resident_car_complaint(
+    payload: CarComplaintCreateRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+    s3_client: S3StorageClient = Depends(get_s3_client),
+):
+    result = await create_car_complaint(
+        db,
+        s3_client,
+        telegram_id=payload.telegram_id,
+        task_id=payload.task_id,
+        redis=redis,
+    )
+    response.status_code = (
+        status.HTTP_201_CREATED
+        if result.outcome == "created"
+        else status.HTTP_200_OK
+    )
+    return result

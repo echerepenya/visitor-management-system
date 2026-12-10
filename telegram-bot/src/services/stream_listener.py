@@ -13,6 +13,7 @@ from src.handlers.notify import (
     notify_guard_broadcast,
     notify_guard_broadcast_delete,
     notify_guards,
+    notify_new_car_complaint,
     notify_parking_created,
     notify_resident_closed,
     notify_resident_expired,
@@ -32,6 +33,7 @@ handlers = {
     "car_photo_recognition_result": notify_car_photo_recognition_result,
     "guard_broadcast": notify_guard_broadcast,
     "guard_broadcast_delete": notify_guard_broadcast_delete,
+    "new_car_complaint": notify_new_car_complaint,
 }
 
 

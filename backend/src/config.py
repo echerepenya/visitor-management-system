@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     CAR_RECOGNITION_COMPLAINT_MAX_PLATE_AREA_RATIO: float = 0.04
     CAR_RECOGNITION_COMPLAINT_MAX_VEHICLE_AREA_RATIO: float = 0.75
 
+    # Unregistered car complaints
+    CAR_COMPLAINT_TASK_MAX_AGE_MINUTES: int = 15
+    CAR_COMPLAINT_PLATE_COOLDOWN_MINUTES: int = 2880
+    CAR_COMPLAINT_RATE_LIMIT_MAX_PER_HOUR: int = 5
+    CAR_COMPLAINT_RATE_LIMIT_MAX_PER_DAY: int = 10
+    CAR_COMPLAINT_PRESIGNED_URL_EXPIRES_SECONDS: int = 900
+
     # S3 / Oracle Cloud Object Storage (S3-compatible)
     S3_ENDPOINT_URL: str = ""
     S3_REGION: str = "eu-frankfurt-1"

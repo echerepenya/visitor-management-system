@@ -8,6 +8,7 @@ from .user_activity_log import UserActivityLog
 from .audit_log import AuditLog
 from .system_settings import SystemSettings
 from .car_photo_recognition import CarPhotoRecognitionTask, CarPhotoRecognitionStatus
+from .car_complaint import CarComplaint, CarComplaintReport
 from .broadcast import BroadcastDelivery, BroadcastMessage, BroadcastStatus
 
 import os

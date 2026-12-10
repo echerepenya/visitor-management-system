@@ -14,7 +14,7 @@
   <form method="POST" action="">
     <div class="row row-cards mt-3">
       <div class="col-12 col-md-6">
-        <div class="card">
+        <div class="card h-100">
           <div class="card-header">
             <h3 class="card-title">Гостьова парковка</h3>
           </div>
@@ -24,7 +24,7 @@
               <input type="number" class="form-control" name="guest_parking_spots" value="{{ settings.guest_parking_spots }}" required min="0">
               <small class="form-hint">Скільки місць є фізично доступними для гостей.</small>
             </div>
-            
+
             <div class="mb-3">
               <label class="form-label">Пост охорони (отримувач повідомлень)</label>
               <select class="form-select" name="guest_parking_post_id">
@@ -38,10 +38,66 @@
               <small class="form-hint">Оберіть пост охорони, який буде отримувати заявки на гостьову парковку.</small>
             </div>
           </div>
-          <div class="card-footer text-end">
-            <button type="submit" class="btn btn-primary">Зберегти</button>
+        </div>
+      </div>
+
+      <div class="col-12 col-md-6">
+        <div class="card h-100">
+          <div class="card-header">
+            <h3 class="card-title">Скарги на незареєстровані авто</h3>
+          </div>
+          <div class="card-body">
+            <label class="form-label">Отримувачі сповіщень про нові скарги (Telegram)</label>
+            <small class="form-hint d-block mb-3">
+              Оберіть адміністраторів та/або охоронців, яким бот надсилатиме фото та дані нових скарг.
+            </small>
+
+            {% if complaint_candidates %}
+              <div class="list-group list-group-flush border rounded" style="max-height: 320px; overflow-y: auto;">
+                {% for user in complaint_candidates %}
+                  <label class="list-group-item d-flex align-items-center justify-content-between gap-2 mb-0" style="cursor: pointer;">
+                    <span class="d-flex align-items-center gap-2">
+                      <input
+                        class="form-check-input m-0"
+                        type="checkbox"
+                        name="complaint_recipient_ids"
+                        value="{{ user.id }}"
+                        {% if user.id in selected_complaint_recipient_ids %}checked{% endif %}
+                      >
+                      <span>
+                        <strong>{{ user.full_name or user.username or user.phone_number }}</strong>
+                        {% if user.phone_number and (user.full_name or user.username) %}
+                          <span class="text-muted small">({{ user.phone_number }})</span>
+                        {% endif %}
+                      </span>
+                    </span>
+                    <span class="d-flex align-items-center gap-1 flex-shrink-0">
+                      {% if user.role.value == 'guard' %}
+                        <span class="badge bg-blue-lt">Охорона</span>
+                      {% endif %}
+                      {% if user.is_superadmin %}
+                        <span class="badge bg-purple-lt">Суперадмін</span>
+                      {% elif user.is_admin %}
+                        <span class="badge bg-azure-lt">Адмін</span>
+                      {% endif %}
+                      {% if user.telegram_id %}
+                        <span class="badge bg-green-lt">Telegram</span>
+                      {% else %}
+                        <span class="badge bg-secondary-lt" title="Користувач ще не авторизувався в Telegram-боті">Немає TG</span>
+                      {% endif %}
+                    </span>
+                  </label>
+                {% endfor %}
+              </div>
+            {% else %}
+              <div class="text-muted">Немає доступних адміністраторів або охоронців.</div>
+            {% endif %}
           </div>
         </div>
+      </div>
+
+      <div class="col-12 text-end">
+        <button type="submit" class="btn btn-primary">Зберегти налаштування</button>
       </div>
     </div>
   </form>

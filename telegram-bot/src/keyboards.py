@@ -161,6 +161,44 @@ class BroadcastDeleteCB(CallbackData, prefix="bcast_del"):
     broadcast_id: int
 
 
+class CarComplaintStartCB(CallbackData, prefix="cmp_start"):
+    task_id: str
+
+
+class CarComplaintActionCB(CallbackData, prefix="cmp_act"):
+    action: str
+
+
+def build_car_complaint_start_keyboard(task_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🚨 Повідомити охорону",
+                    callback_data=CarComplaintStartCB(task_id=task_id).pack(),
+                )
+            ]
+        ]
+    )
+
+
+def build_car_complaint_confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Підтвердити",
+                    callback_data=CarComplaintActionCB(action="confirm").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="❌ Скасувати",
+                    callback_data=CarComplaintActionCB(action="cancel").pack(),
+                ),
+            ]
+        ]
+    )
+
+
 def build_broadcast_confirm_keyboard(recipients_count: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

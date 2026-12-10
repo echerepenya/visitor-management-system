@@ -19,3 +19,7 @@ class ParkingState(StatesGroup):
 class BroadcastState(StatesGroup):
     waiting_for_text = State()
     waiting_for_confirmation = State()
+
+
+class CarComplaintState(StatesGroup):
+    waiting_for_confirmation = State()

@@ -13,6 +13,9 @@ from src.database import AsyncSessionLocal, get_redis
 from src.models.car_photo_recognition import CarPhotoRecognitionTask
 from src.models.user import User, UserRole
 from src.schemas.car_photo_recognition import CarPhotoRecognitionCallbackPayload
+from src.services.car_photo_recognition.complaint_eligibility import (
+    evaluate_complaint_photo_eligibility,
+)
 from src.services.car_photo_recognition.formatter import (
     format_recognition_fallback_message,
     format_recognition_timeout_message,
@@ -101,6 +104,8 @@ async def _publish_recognition_event_to_bot(
     plate: str | None = None,
     confidence: float | None = None,
     processing_time_ms: int | None = None,
+    complaint_eligible: bool | None = None,
+    complaint_hint: str | None = None,
 ) -> None:
     event_data: dict = {
         "event": BOT_RESULT_EVENT,
@@ -121,6 +126,10 @@ async def _publish_recognition_event_to_bot(
         event_data["confidence"] = confidence
     if processing_time_ms is not None:
         event_data["processing_time_ms"] = processing_time_ms
+    if complaint_eligible is not None:
+        event_data["complaint_eligible"] = complaint_eligible
+    if complaint_hint is not None:
+        event_data["complaint_hint"] = complaint_hint
 
     await redis.xadd(VMS_BOT_STREAM, {"payload": json.dumps(event_data)})
 
@@ -239,6 +248,17 @@ async def process_recognition_callback(
             best_plate_text,
             include_detailed_info=detailed_allowed,
         )
+        complaint_eligible: bool | None = None
+        complaint_hint: str | None = None
+        if (
+            not car_search_result.get("found")
+            and requester_user is not None
+            and requester_user.role == UserRole.RESIDENT
+        ):
+            eligibility = evaluate_complaint_photo_eligibility(payload, plate=best_plate)
+            complaint_eligible = eligibility.is_eligible
+            complaint_hint = eligibility.hint_text
+
         await _publish_recognition_event_to_bot(
             redis,
             task_id=task.task_id,
@@ -250,6 +270,8 @@ async def process_recognition_callback(
             plate=best_plate_text,
             confidence=best_plate_confidence,
             processing_time_ms=payload.processing_time_ms,
+            complaint_eligible=complaint_eligible,
+            complaint_hint=complaint_hint,
         )
     else:
         fallback_text = format_recognition_fallback_message(
