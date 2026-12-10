@@ -1,0 +1,514 @@
+{% extends "sqladmin/layout.html" %}
+
+{% block content %}
+<div class="container-xl">
+  <div class="page-header d-print-none">
+    <div class="row align-items-center">
+      <div class="col">
+        <h2 class="page-title">Створити розсилку</h2>
+        <div class="text-muted mt-1">
+          Відправка повідомлення через Telegram-бот без префікса охорони
+        </div>
+      </div>
+      <div class="col-auto">
+        <a href="/admin/broadcast-message/list" class="btn btn-outline-secondary">
+          Історія розсилок
+        </a>
+      </div>
+    </div>
+  </div>
+
+  {% if sent_id %}
+    <div class="alert alert-success mt-3" role="alert">
+      <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <div>
+          <strong>Розсилку #{{ sent_id }} поставлено в чергу доставки.</strong>
+          {% if sent_recipients is not none %}
+            Отримувачів: <strong>{{ sent_recipients }}</strong>.
+          {% endif %}
+        </div>
+        <a href="/admin/broadcast-message/details/{{ sent_id }}" class="btn btn-sm btn-success">
+          Переглянути статус
+        </a>
+      </div>
+    </div>
+  {% endif %}
+
+  <div id="validationAlertContainer" class="mt-3">
+    {% if form_errors %}
+      <div class="alert alert-danger" role="alert">
+        <h4 class="alert-title">Повідомлення не пройшло перевірку Telegram</h4>
+        <ul class="mb-0 mt-2">
+          {% for err in form_errors %}
+            <li>{{ err }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% elif validation and validation.is_valid %}
+      <div class="alert alert-success" role="alert">
+        <h4 class="alert-title">Перевірку Telegram пройдено</h4>
+        <div class="mt-1">
+          Довжина тексту: <strong>{{ validation.utf16_length }} / {{ validation.max_length }}</strong> символів (UTF-16).
+          {% if recipient_count is not none %}
+            Отримувачів: <strong>{{ recipient_count }}</strong>.
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
+  </div>
+
+  <form id="broadcastForm" method="POST" action="">
+    <input type="hidden" name="action" id="formActionInput" value="validate">
+
+    <div class="row row-cards mt-2">
+      <div class="col-12 col-lg-7">
+        <div class="card h-100">
+          <div class="card-header">
+            <h3 class="card-title">Повідомлення</h3>
+          </div>
+          <div class="card-body">
+            <div class="mb-3">
+              <label class="form-label">Режим форматування</label>
+              <div class="d-flex flex-wrap gap-3">
+                <label class="form-check form-check-inline mb-0">
+                  <input
+                    class="form-check-input"
+                    type="radio"
+                    name="parse_mode"
+                    value="plain"
+                    {% if parse_mode == 'plain' %}checked{% endif %}
+                  >
+                  <span class="form-check-label">Звичайний текст (plain)</span>
+                </label>
+                <label class="form-check form-check-inline mb-0">
+                  <input
+                    class="form-check-input"
+                    type="radio"
+                    name="parse_mode"
+                    value="html"
+                    {% if parse_mode == 'html' %}checked{% endif %}
+                  >
+                  <span class="form-check-label">Telegram HTML</span>
+                </label>
+              </div>
+              <small id="htmlHint" class="form-hint mt-1 {% if parse_mode != 'html' %}d-none{% endif %}">
+                Підтримуються теги: <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code>, <code>&lt;u&gt;</code>,
+                <code>&lt;s&gt;</code>, <code>&lt;code&gt;</code>, <code>&lt;pre&gt;</code>,
+                <code>&lt;a href="https://..."&gt;</code>, <code>&lt;blockquote&gt;</code>,
+                <code>&lt;tg-spoiler&gt;</code>. Символи <code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code>
+                поза тегами потрібно екранувати (<code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;amp;</code>).
+              </small>
+            </div>
+
+            <div class="mb-2">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <label class="form-label required mb-0" for="broadcastText">Текст повідомлення</label>
+                <span id="charCounter" class="text-muted small">0 / {{ max_length }}</span>
+              </div>
+              <textarea
+                id="broadcastText"
+                name="text"
+                class="form-control"
+                rows="13"
+                placeholder="Введіть текст повідомлення для користувачів Telegram-бота..."
+                required
+              >{{ text }}</textarea>
+              <small class="form-hint">
+                Повідомлення буде надіслано без префікса «Повідомлення від охорони». Ліміт Telegram — {{ max_length }} символів (UTF-16).
+              </small>
+            </div>
+
+            <div id="previewBox" class="mt-3 d-none">
+              <label class="form-label">Попередній перегляд (Telegram)</label>
+              <div
+                id="previewContent"
+                class="border rounded p-3 bg-light"
+                style="white-space: pre-wrap; word-break: break-word; font-family: system-ui, -apple-system, sans-serif;"
+              ></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-5">
+        <div class="card h-100">
+          <div class="card-header">
+            <h3 class="card-title">Отримувачі (з підключеним Telegram)</h3>
+          </div>
+          <div class="card-body">
+            <div class="mb-3">
+              <label class="form-label">Кому відправити</label>
+
+              <label class="form-check mb-2">
+                <input
+                  class="form-check-input"
+                  type="radio"
+                  name="audience_mode"
+                  value="all"
+                  {% if audience_mode == 'all' %}checked{% endif %}
+                >
+                <span class="form-check-label d-flex align-items-center gap-2">
+                  <span>Усі користувачі бота</span>
+                  <span class="badge bg-blue-lt">{{ audience_counts.all }}</span>
+                </span>
+              </label>
+
+              <label class="form-check mb-2">
+                <input
+                  class="form-check-input"
+                  type="radio"
+                  name="audience_mode"
+                  value="groups"
+                  {% if audience_mode == 'groups' %}checked{% endif %}
+                >
+                <span class="form-check-label">Обрані групи (мешканці / охорона / адміни)</span>
+              </label>
+
+              <label class="form-check mb-0">
+                <input
+                  class="form-check-input"
+                  type="radio"
+                  name="audience_mode"
+                  value="selected"
+                  {% if audience_mode == 'selected' %}checked{% endif %}
+                >
+                <span class="form-check-label">Частково (обрати конкретних користувачів)</span>
+              </label>
+            </div>
+
+            <div id="groupsSection" class="border rounded p-3 mb-3 {% if audience_mode != 'groups' %}d-none{% endif %}">
+              <div class="text-muted small mb-2">Оберіть одну або кілька груп (дублікати автоматично прибираються):</div>
+
+              <label class="form-check mb-2">
+                <input
+                  class="form-check-input group-checkbox"
+                  type="checkbox"
+                  name="groups"
+                  value="residents"
+                  {% if 'residents' in selected_groups %}checked{% endif %}
+                >
+                <span class="form-check-label d-flex align-items-center gap-2">
+                  <span>Мешканці</span>
+                  <span class="badge bg-green-lt">{{ audience_counts.residents }}</span>
+                </span>
+              </label>
+
+              <label class="form-check mb-2">
+                <input
+                  class="form-check-input group-checkbox"
+                  type="checkbox"
+                  name="groups"
+                  value="guards"
+                  {% if 'guards' in selected_groups %}checked{% endif %}
+                >
+                <span class="form-check-label d-flex align-items-center gap-2">
+                  <span>Охорона</span>
+                  <span class="badge bg-blue-lt">{{ audience_counts.guards }}</span>
+                </span>
+              </label>
+
+              <label class="form-check mb-0">
+                <input
+                  class="form-check-input group-checkbox"
+                  type="checkbox"
+                  name="groups"
+                  value="admins"
+                  {% if 'admins' in selected_groups %}checked{% endif %}
+                >
+                <span class="form-check-label d-flex align-items-center gap-2">
+                  <span>Адміни та суперадміни</span>
+                  <span class="badge bg-purple-lt">{{ audience_counts.admins }}</span>
+                </span>
+              </label>
+            </div>
+
+            <div id="selectedUsersSection" class="{% if audience_mode != 'selected' %}d-none{% endif %}">
+              <div class="d-flex gap-2 mb-2">
+                <input
+                  type="text"
+                  id="userSearchInput"
+                  class="form-control form-control-sm"
+                  placeholder="Пошук за ім'ям, телефоном, адресою..."
+                >
+                <button type="button" id="selectVisibleBtn" class="btn btn-sm btn-outline-secondary text-nowrap">
+                  Обрати видимих
+                </button>
+                <button type="button" id="clearSelectedBtn" class="btn btn-sm btn-outline-secondary text-nowrap">
+                  Очистити
+                </button>
+              </div>
+              <div class="text-muted small mb-2">
+                Обрано користувачів: <strong id="selectedUsersCount">{{ selected_user_ids|length }}</strong>
+              </div>
+
+              {% if candidates %}
+                <div
+                  id="candidatesList"
+                  class="list-group list-group-flush border rounded"
+                  style="max-height: 360px; overflow-y: auto;"
+                >
+                  {% for user in candidates %}
+                    <label
+                      class="list-group-item d-flex align-items-center justify-content-between gap-2 mb-0 candidate-item"
+                      style="cursor: pointer;"
+                      data-search="{{ (user.display_name ~ ' ' ~ user.phone_number ~ ' ' ~ user.username ~ ' ' ~ user.address ~ ' ' ~ user.role)|lower }}"
+                    >
+                      <span class="d-flex align-items-center gap-2">
+                        <input
+                          class="form-check-input m-0 user-checkbox"
+                          type="checkbox"
+                          name="selected_user_ids"
+                          value="{{ user.id }}"
+                          {% if user.id in selected_user_ids %}checked{% endif %}
+                        >
+                        <span>
+                          <strong>{{ user.display_name }}</strong>
+                          {% if user.phone_number and user.display_name != user.phone_number %}
+                            <span class="text-muted small">({{ user.phone_number }})</span>
+                          {% endif %}
+                          {% if user.address %}
+                            <div class="text-muted small">{{ user.address }}</div>
+                          {% endif %}
+                        </span>
+                      </span>
+                      <span class="d-flex align-items-center gap-1 flex-shrink-0">
+                        {% if user.role == 'guard' %}
+                          <span class="badge bg-blue-lt">Охорона</span>
+                        {% else %}
+                          <span class="badge bg-green-lt">Мешканець</span>
+                        {% endif %}
+                        {% if user.is_superadmin %}
+                          <span class="badge bg-purple-lt">Суперадмін</span>
+                        {% elif user.is_admin %}
+                          <span class="badge bg-azure-lt">Адмін</span>
+                        {% endif %}
+                      </span>
+                    </label>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <div class="text-muted">Немає активних користувачів із підключеним Telegram.</div>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 d-flex justify-content-end gap-2 mt-2">
+        <button
+          type="button"
+          id="validateBtn"
+          class="btn btn-outline-primary"
+        >
+          Перевірити для Telegram
+        </button>
+        <button
+          type="button"
+          id="sendBtn"
+          class="btn btn-primary"
+        >
+          Відправити розсилку
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
+
+<script>
+  (function () {
+    const MAX_LENGTH = {{ max_length }};
+    const VALIDATE_URL = window.location.pathname.replace(/\/$/, "") + "/validate";
+
+    const form = document.getElementById("broadcastForm");
+    const actionInput = document.getElementById("formActionInput");
+    const textArea = document.getElementById("broadcastText");
+    const charCounter = document.getElementById("charCounter");
+    const htmlHint = document.getElementById("htmlHint");
+    const groupsSection = document.getElementById("groupsSection");
+    const selectedUsersSection = document.getElementById("selectedUsersSection");
+    const userSearchInput = document.getElementById("userSearchInput");
+    const selectedUsersCount = document.getElementById("selectedUsersCount");
+    const selectVisibleBtn = document.getElementById("selectVisibleBtn");
+    const clearSelectedBtn = document.getElementById("clearSelectedBtn");
+    const validateBtn = document.getElementById("validateBtn");
+    const sendBtn = document.getElementById("sendBtn");
+    const alertContainer = document.getElementById("validationAlertContainer");
+    const previewBox = document.getElementById("previewBox");
+    const previewContent = document.getElementById("previewContent");
+
+    function getSelectedRadio(name, fallback) {
+      const checked = form.querySelector(`input[name="${name}"]:checked`);
+      return checked ? checked.value : fallback;
+    }
+
+    function getCheckedValues(name) {
+      return Array.from(form.querySelectorAll(`input[name="${name}"]:checked`)).map((el) => el.value);
+    }
+
+    function updateCharCounter() {
+      const normalized = textArea.value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+      const length = normalized.length; // JS String.length is UTF-16 code units, matching Telegram
+      charCounter.textContent = `${length} / ${MAX_LENGTH}`;
+      charCounter.classList.toggle("text-danger", length > MAX_LENGTH);
+      charCounter.classList.toggle("text-muted", length <= MAX_LENGTH);
+    }
+
+    function updateParseModeUI() {
+      const mode = getSelectedRadio("parse_mode", "plain");
+      htmlHint.classList.toggle("d-none", mode !== "html");
+    }
+
+    function updateAudienceUI() {
+      const mode = getSelectedRadio("audience_mode", "all");
+      groupsSection.classList.toggle("d-none", mode !== "groups");
+      selectedUsersSection.classList.toggle("d-none", mode !== "selected");
+    }
+
+    function updateSelectedUsersCount() {
+      if (!selectedUsersCount) return;
+      selectedUsersCount.textContent = String(getCheckedValues("selected_user_ids").length);
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    function renderValidationResult(result) {
+      if (result.is_valid) {
+        alertContainer.innerHTML =
+          `<div class="alert alert-success" role="alert">` +
+          `<h4 class="alert-title">Перевірку Telegram пройдено</h4>` +
+          `<div class="mt-1">Довжина: <strong>${result.utf16_length} / ${result.max_length}</strong> символів (UTF-16). ` +
+          `Отримувачів: <strong>${result.recipient_count}</strong>.</div>` +
+          `</div>`;
+
+        const normalized = textArea.value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+        previewBox.classList.remove("d-none");
+        if (result.parse_mode === "html") {
+          previewContent.innerHTML = normalized;
+        } else {
+          previewContent.textContent = normalized;
+        }
+      } else {
+        const items = (result.errors || [])
+          .map((err) => `<li>${escapeHtml(err)}</li>`)
+          .join("");
+        alertContainer.innerHTML =
+          `<div class="alert alert-danger" role="alert">` +
+          `<h4 class="alert-title">Повідомлення не пройшло перевірку Telegram</h4>` +
+          `<ul class="mb-0 mt-2">${items}</ul>` +
+          `</div>`;
+        previewBox.classList.add("d-none");
+      }
+    }
+
+    async function runServerValidation() {
+      const payload = {
+        text: textArea.value,
+        parse_mode: getSelectedRadio("parse_mode", "plain"),
+        audience_mode: getSelectedRadio("audience_mode", "all"),
+        groups: getCheckedValues("groups"),
+        selected_user_ids: getCheckedValues("selected_user_ids"),
+      };
+
+      const resp = await fetch(VALIDATE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      return await resp.json();
+    }
+
+    textArea.addEventListener("input", updateCharCounter);
+    form.querySelectorAll('input[name="parse_mode"]').forEach((el) => {
+      el.addEventListener("change", updateParseModeUI);
+    });
+    form.querySelectorAll('input[name="audience_mode"]').forEach((el) => {
+      el.addEventListener("change", updateAudienceUI);
+    });
+    form.querySelectorAll(".user-checkbox").forEach((el) => {
+      el.addEventListener("change", updateSelectedUsersCount);
+    });
+
+    if (userSearchInput) {
+      userSearchInput.addEventListener("input", () => {
+        const query = userSearchInput.value.trim().toLowerCase();
+        document.querySelectorAll(".candidate-item").forEach((item) => {
+          const haystack = item.getAttribute("data-search") || "";
+          const visible = !query || haystack.includes(query);
+          item.classList.toggle("d-none", !visible);
+        });
+      });
+    }
+
+    if (selectVisibleBtn) {
+      selectVisibleBtn.addEventListener("click", () => {
+        document.querySelectorAll(".candidate-item:not(.d-none) .user-checkbox").forEach((cb) => {
+          cb.checked = true;
+        });
+        updateSelectedUsersCount();
+      });
+    }
+
+    if (clearSelectedBtn) {
+      clearSelectedBtn.addEventListener("click", () => {
+        document.querySelectorAll(".user-checkbox").forEach((cb) => {
+          cb.checked = false;
+        });
+        updateSelectedUsersCount();
+      });
+    }
+
+    validateBtn.addEventListener("click", async () => {
+      validateBtn.disabled = true;
+      try {
+        const result = await runServerValidation();
+        renderValidationResult(result);
+      } catch (err) {
+        alertContainer.innerHTML =
+          `<div class="alert alert-danger" role="alert">Не вдалося виконати перевірку (${escapeHtml(String(err))}).</div>`;
+      } finally {
+        validateBtn.disabled = false;
+      }
+    });
+
+    sendBtn.addEventListener("click", async () => {
+      sendBtn.disabled = true;
+      try {
+        const result = await runServerValidation();
+        renderValidationResult(result);
+        if (!result.is_valid) {
+          sendBtn.disabled = false;
+          return;
+        }
+        const modeLabel = result.parse_mode === "html" ? "Telegram HTML" : "звичайний текст";
+        const confirmed = window.confirm(
+          `Відправити розсилку (${modeLabel}) ${result.recipient_count} отримувачам?`
+        );
+        if (!confirmed) {
+          sendBtn.disabled = false;
+          return;
+        }
+        actionInput.value = "send";
+        form.submit();
+      } catch (err) {
+        alertContainer.innerHTML =
+          `<div class="alert alert-danger" role="alert">Помилка перевірки перед відправкою (${escapeHtml(String(err))}).</div>`;
+        sendBtn.disabled = false;
+      }
+    });
+
+    updateCharCounter();
+    updateParseModeUI();
+    updateAudienceUI();
+    updateSelectedUsersCount();
+  })();
+</script>
+{% endblock %}

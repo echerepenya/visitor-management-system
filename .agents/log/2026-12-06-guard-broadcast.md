@@ -8,6 +8,8 @@ related_paths:
   - backend/src/services/broadcast.py
   - backend/src/routers/telegram.py
   - backend/src/admin/broadcast_admin.py
+  - backend/src/admin/broadcast_create_admin.py
+  - backend/templates/sqladmin/broadcast_create.html
   - backend/migrations/versions/
   - telegram-bot/src/handlers/broadcast.py
   - telegram-bot/src/handlers/notify.py
@@ -82,3 +84,4 @@ related_paths:
 
 - 2026-12-06: Реалізовано модель `BroadcastMessage`, міграцію `e5b9a2c3d4f6`, сервіс і ендпоінти `/api/telegram/broadcast*`, read-only `BroadcastAdmin`, кнопку `📢 Написати всім мешканцям` + `/broadcast`, FSM-діалог з прев'ю та фонову доставку `guard_broadcast` через `vms_stream`. У `backend/tests/conftest.py` додано опціональну підтримку `TEST_POSTGRES_DSN` для запуску тестів у контейнерному середовищі без зміни дефолтної поведінки.
 - 2026-12-06: Додано видалення розсилки після відправки — таблицю `broadcast_deliveries`, поля видалення в `broadcast_messages` (міграція `f6c0b3d4e5a7`), ендпоінти `POST /api/telegram/broadcast/{id}/delete` (з перевіркою 48 год та прав `can_send_broadcast`) і `PATCH /api/telegram/broadcast/{id}/delete-status`, 2-крокове підтвердження під звітом у боті та фоновий воркер `guard_broadcast_delete`.
+- 2026-12-10: Додано сторінку створення розсилки в SQLAdmin для суперадміна (`BroadcastCreateView` `/admin/broadcast-create` + `POST /admin/broadcast-create/validate`): вибір отримувачів (`all` / групи `residents`, `guards`, `admins` / частковий вибір користувачів із пошуком), вибір форматування (`plain` або `html`), серверна перевірка валідності для Telegram (ліміт 4096 UTF-16, валідатор тегів/атрибутів/сутностей Telegram HTML) та відправка без префікса охорони через зворотньо сумісні поля `include_guard_prefix=False` і `parse_mode` у події `guard_broadcast` (`vms_stream`).

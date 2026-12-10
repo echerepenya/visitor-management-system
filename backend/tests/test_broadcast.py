@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -5,12 +6,19 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from src.admin import broadcast_create_admin
 from src.database import get_db, get_redis
 from src.main import app
 from src.models.broadcast import BroadcastDelivery, BroadcastMessage, BroadcastStatus
 from src.models.user import User, UserRole
 from src.models.user_activity_log import UserActivityLog
-from src.services.broadcast import MAX_BROADCAST_TEXT_LENGTH
+from src.security import get_password_hash
+from src.services.broadcast import (
+    MAX_BROADCAST_TEXT_LENGTH,
+    TELEGRAM_MAX_MESSAGE_LENGTH,
+    resolve_admin_broadcast_recipients,
+    validate_telegram_broadcast_text,
+)
 
 
 class FakeRedis:
@@ -503,3 +511,310 @@ async def test_delete_broadcast_rejects_expired_48h_and_rolls_back_on_redis_erro
     )
     assert expired_resp.status_code == 400
     assert "48" in expired_resp.json()["detail"]
+
+
+def test_validate_telegram_broadcast_text_plain_mode():
+    ok = validate_telegram_broadcast_text("Привіт!\r\nНовий рядок <без тегів> & ок", parse_mode="plain")
+    assert ok.is_valid is True
+    assert ok.errors == []
+    assert ok.normalized_text == "Привіт!\nНовий рядок <без тегів> & ок"
+    assert ok.parse_mode == "plain"
+
+    empty = validate_telegram_broadcast_text("   \r\n  ", parse_mode="plain")
+    assert empty.is_valid is False
+    assert empty.errors
+
+    # Supplementary emoji counts as 2 UTF-16 code units in Telegram
+    at_limit = validate_telegram_broadcast_text("🚗" * 2048, parse_mode="plain")
+    assert at_limit.is_valid is True
+    assert at_limit.utf16_length == TELEGRAM_MAX_MESSAGE_LENGTH
+
+    over_limit = validate_telegram_broadcast_text("🚗" * 2049, parse_mode="plain")
+    assert over_limit.is_valid is False
+    assert over_limit.utf16_length == TELEGRAM_MAX_MESSAGE_LENGTH + 2
+
+
+def test_validate_telegram_broadcast_text_html_mode():
+    valid = validate_telegram_broadcast_text(
+        '<b>Увага!</b>\n<i>Перевірка</i> &amp; <a href="https://example.com">сайт</a>\n'
+        '<span class="tg-spoiler">секрет</span> <code>AA1234BB</code>',
+        parse_mode="html",
+    )
+    assert valid.is_valid is True
+    assert valid.errors == []
+    assert valid.parse_mode == "html"
+    assert valid.utf16_length < len(valid.normalized_text)
+
+    bad_cases = [
+        "<b>Незакритий тег",
+        "<b><i>Переплутані</b></i>",
+        "Зайвий</b>",
+        "Перенос<br>рядка",
+        "<script>alert(1)</script>",
+        "Неекранований < символ",
+        "Неекранований & амперсанд",
+        '<a href="javascript:alert(1)">посилання</a>',
+        '<b onclick="alert(1)">тест</b>',
+        "<code><b>вкладений</b></code>",
+        "<span>без спойлера</span>",
+        "<b>   </b>",
+    ]
+    for sample in bad_cases:
+        res = validate_telegram_broadcast_text(sample, parse_mode="html")
+        assert res.is_valid is False, f"Expected invalid HTML for: {sample!r}"
+        assert res.errors
+
+
+async def test_resolve_admin_broadcast_recipients_all_groups_and_selected(db_session):
+    resident = await _create_user(
+        db_session, phone_number="380999100001", telegram_id=9101, role=UserRole.RESIDENT
+    )
+    resident_admin = await _create_user(
+        db_session, phone_number="380999100002", telegram_id=9102, role=UserRole.RESIDENT, is_admin=True
+    )
+    guard = await _create_user(
+        db_session, phone_number="380999100003", telegram_id=9103, role=UserRole.GUARD
+    )
+    superadmin = await _create_user(
+        db_session,
+        phone_number="380999100004",
+        telegram_id=9104,
+        role=UserRole.GUARD,
+        is_admin=True,
+        is_superadmin=True,
+    )
+    no_tg = await _create_user(
+        db_session, phone_number="380999100005", telegram_id=None, role=UserRole.RESIDENT
+    )
+    deleted = await _create_user(
+        db_session, phone_number="380999100006", telegram_id=9106, role=UserRole.RESIDENT, is_deleted=True
+    )
+
+    assert await resolve_admin_broadcast_recipients(db_session, audience_mode="all") == [
+        9101,
+        9102,
+        9103,
+        9104,
+    ]
+    assert await resolve_admin_broadcast_recipients(
+        db_session, audience_mode="groups", selected_groups=["residents"]
+    ) == [9101, 9102]
+    assert await resolve_admin_broadcast_recipients(
+        db_session, audience_mode="groups", selected_groups=["guards"]
+    ) == [9103, 9104]
+    assert await resolve_admin_broadcast_recipients(
+        db_session, audience_mode="groups", selected_groups=["admins"]
+    ) == [9102, 9104]
+    # Union of residents + admins deduplicates resident_admin (9102)
+    assert await resolve_admin_broadcast_recipients(
+        db_session, audience_mode="groups", selected_groups=["residents", "admins"]
+    ) == [9101, 9102, 9104]
+    assert await resolve_admin_broadcast_recipients(
+        db_session, audience_mode="groups", selected_groups=[]
+    ) == []
+    # Partial selection filters out no-telegram and deleted users
+    assert await resolve_admin_broadcast_recipients(
+        db_session,
+        audience_mode="selected",
+        selected_user_ids=[resident.id, guard.id, no_tg.id, deleted.id, superadmin.id],
+    ) == [9101, 9103, 9104]
+    assert resident_admin.id > 0
+
+
+async def _create_panel_user(
+    session,
+    *,
+    username: str,
+    password: str,
+    phone_number: str,
+    telegram_id: int | None,
+    role: UserRole = UserRole.GUARD,
+    is_admin: bool = True,
+    is_superadmin: bool = False,
+) -> User:
+    user = User(
+        username=username,
+        hashed_password=get_password_hash(password),
+        phone_number=phone_number,
+        role=role,
+        full_name=username,
+        is_admin=is_admin,
+        is_superadmin=is_superadmin,
+        is_deleted=False,
+    )
+    session.add(user)
+    await session.flush()
+    if telegram_id is not None:
+        user.telegram_id = telegram_id
+    await session.commit()
+    await session.refresh(user)
+    return user
+
+
+@pytest.fixture
+async def admin_broadcast_env(db_session, monkeypatch):
+    fake_redis = FakeRedis()
+
+    @asynccontextmanager
+    async def fake_session_local():
+        yield db_session
+
+    async def fake_get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(broadcast_create_admin, "AsyncSessionLocal", fake_session_local)
+    monkeypatch.setattr(broadcast_create_admin, "get_redis", fake_get_redis)
+    monkeypatch.setattr("src.security.AsyncSessionLocal", fake_session_local)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        follow_redirects=False,
+    ) as client:
+        yield client, fake_redis
+
+
+async def test_admin_broadcast_view_requires_superadmin(db_session, admin_broadcast_env):
+    client, _ = admin_broadcast_env
+
+    await _create_panel_user(
+        db_session,
+        username="regular_admin",
+        password="secret",
+        phone_number="380999200001",
+        telegram_id=9201,
+        is_admin=True,
+        is_superadmin=False,
+    )
+
+    # Unauthenticated access redirected / forbidden
+    anon_get = await client.get("/admin/broadcast-create")
+    assert anon_get.status_code == 302
+    assert "/admin/login" in anon_get.headers["location"]
+
+    anon_val = await client.post("/admin/broadcast-create/validate", json={"text": "test"})
+    assert anon_val.status_code == 302
+    assert "/admin/login" in anon_val.headers["location"]
+
+    # Regular admin (not superadmin) also denied
+    login_resp = await client.post(
+        "/admin/login",
+        data={"username": "regular_admin", "password": "secret"},
+    )
+    assert login_resp.status_code == 302
+
+    admin_get = await client.get("/admin/broadcast-create")
+    assert admin_get.status_code == 403
+
+    admin_val = await client.post("/admin/broadcast-create/validate", json={"text": "test"})
+    assert admin_val.status_code == 403
+
+
+async def test_admin_broadcast_view_validate_and_send(db_session, admin_broadcast_env):
+    client, fake_redis = admin_broadcast_env
+
+    sadmin = await _create_panel_user(
+        db_session,
+        username="sadmin_test",
+        password="secret",
+        phone_number="380999300001",
+        telegram_id=9301,
+        is_admin=True,
+        is_superadmin=True,
+    )
+    resident = await _create_user(
+        db_session, phone_number="380999300002", telegram_id=9302, role=UserRole.RESIDENT
+    )
+    guard = await _create_user(
+        db_session, phone_number="380999300003", telegram_id=9303, role=UserRole.GUARD
+    )
+
+    login_resp = await client.post(
+        "/admin/login",
+        data={"username": "sadmin_test", "password": "secret"},
+    )
+    assert login_resp.status_code == 302
+
+    # GET page renders for superadmin
+    page = await client.get("/admin/broadcast-create")
+    assert page.status_code == 200
+    assert "Створити розсилку" in page.text
+
+    # AJAX validate catches bad HTML
+    bad_val = await client.post(
+        "/admin/broadcast-create/validate",
+        json={
+            "text": "<b>Зламаний HTML",
+            "parse_mode": "html",
+            "audience_mode": "all",
+        },
+    )
+    assert bad_val.status_code == 200
+    bad_payload = bad_val.json()
+    assert bad_payload["is_valid"] is False
+    assert bad_payload["errors"]
+
+    # AJAX validate passes for valid plain text + group selection
+    ok_val = await client.post(
+        "/admin/broadcast-create/validate",
+        json={
+            "text": "Тестове повідомлення для мешканців",
+            "parse_mode": "plain",
+            "audience_mode": "groups",
+            "groups": ["residents"],
+        },
+    )
+    assert ok_val.status_code == 200
+    ok_payload = ok_val.json()
+    assert ok_payload["is_valid"] is True
+    assert ok_payload["recipient_count"] == 1
+
+    # POST send to partially selected users in plain mode (no guard prefix)
+    send_resp = await client.post(
+        "/admin/broadcast-create",
+        data={
+            "action": "send",
+            "text": "Привіт, сусіди!\r\nНові функції бота.",
+            "parse_mode": "plain",
+            "audience_mode": "selected",
+            "selected_user_ids": [str(resident.id), str(guard.id)],
+        },
+    )
+    assert send_resp.status_code == 303
+    assert "sent_id=" in send_resp.headers["location"]
+    assert "recipients=2" in send_resp.headers["location"]
+
+    events = fake_redis.events_for("vms_stream")
+    assert len(events) == 1
+    event = events[0]
+    assert event["event"] == "guard_broadcast"
+    assert event["include_guard_prefix"] is False
+    assert event["parse_mode"] == "plain"
+    assert event["text"] == "Привіт, сусіди!\nНові функції бота."
+    assert event["recipient_telegram_ids"] == [9302, 9303]
+    assert event["sender_telegram_id"] == 9301
+
+    broadcast = await db_session.get(BroadcastMessage, event["broadcast_id"])
+    assert broadcast is not None
+    assert broadcast.sender_id == sadmin.id
+    assert broadcast.total_recipients == 2
+    assert broadcast.status == BroadcastStatus.PENDING
+
+    # POST send in HTML mode to admins group
+    html_send = await client.post(
+        "/admin/broadcast-create",
+        data={
+            "action": "send",
+            "text": "<b>Новина</b>\nВсе працює!",
+            "parse_mode": "html",
+            "audience_mode": "groups",
+            "groups": ["admins"],
+        },
+    )
+    assert html_send.status_code == 303
+    events = fake_redis.events_for("vms_stream")
+    assert len(events) == 2
+    assert events[1]["include_guard_prefix"] is False
+    assert events[1]["parse_mode"] == "html"
+    assert events[1]["recipient_telegram_ids"] == [9301]

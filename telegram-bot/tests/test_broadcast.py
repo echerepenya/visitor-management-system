@@ -515,3 +515,60 @@ async def test_stream_listener_dispatches_guard_broadcast_in_background(monkeypa
     )
 
     await asyncio.wait_for(called.wait(), timeout=2.0)
+
+
+async def test_process_guard_broadcast_plain_without_prefix(monkeypatch):
+    bot = _make_mock_bot()
+    bot.send_message = AsyncMock(return_value=MagicMock(message_id=7001))
+
+    async def fake_patch(endpoint: str, **kwargs):
+        return httpx.Response(200, json={"id": 42})
+
+    monkeypatch.setattr(notify.api_client, "patch", fake_patch)
+    monkeypatch.setattr(notify, "BROADCAST_SEND_DELAY_SECONDS", 0)
+
+    await notify.process_guard_broadcast(
+        bot,
+        {
+            "broadcast_id": 42,
+            "sender_telegram_id": None,
+            "text": "Привіт <сусіди> & всі!",
+            "recipient_telegram_ids": [101, 102],
+            "include_guard_prefix": False,
+            "parse_mode": "plain",
+        },
+    )
+
+    assert bot.send_message.await_count == 2
+    for call in bot.send_message.call_args_list:
+        assert call.kwargs["text"] == "Привіт <сусіди> & всі!"
+        assert call.kwargs["parse_mode"] is None
+
+
+async def test_process_guard_broadcast_html_without_prefix(monkeypatch):
+    bot = _make_mock_bot()
+    bot.send_message = AsyncMock(return_value=MagicMock(message_id=7002))
+
+    async def fake_patch(endpoint: str, **kwargs):
+        return httpx.Response(200, json={"id": 43})
+
+    monkeypatch.setattr(notify.api_client, "patch", fake_patch)
+    monkeypatch.setattr(notify, "BROADCAST_SEND_DELAY_SECONDS", 0)
+
+    await notify.process_guard_broadcast(
+        bot,
+        {
+            "broadcast_id": 43,
+            "sender_telegram_id": None,
+            "text": "<b>Нові функції</b>\nПеревірка авто за фото",
+            "recipient_telegram_ids": [201],
+            "include_guard_prefix": False,
+            "parse_mode": "html",
+        },
+    )
+
+    assert bot.send_message.await_count == 1
+    call = bot.send_message.call_args_list[0]
+    assert call.kwargs["chat_id"] == 201
+    assert call.kwargs["text"] == "<b>Нові функції</b>\nПеревірка авто за фото"
+    assert call.kwargs["parse_mode"] == ParseMode.HTML

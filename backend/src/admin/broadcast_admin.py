@@ -13,8 +13,8 @@ STATUS_LABELS = {
 
 
 class BroadcastAdmin(ModelView, model=BroadcastMessage):
-    name = "Оголошення"
-    name_plural = "Оголошення охорони"
+    name = "Розсилка"
+    name_plural = "Історія розсилок"
     icon = "fa-solid fa-bullhorn"
 
     can_create = False

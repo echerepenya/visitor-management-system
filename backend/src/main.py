@@ -18,6 +18,7 @@ from src.security import authentication_backend, get_password_hash
 from src.admin.apartment_admin import ApartmentAdmin
 from src.admin.audit_log_admin import AuditLogAdmin
 from src.admin.broadcast_admin import BroadcastAdmin
+from src.admin.broadcast_create_admin import BroadcastCreateView
 from src.admin.building_admin import BuildingAdmin
 from src.admin.car_admin import CarAdmin
 from src.admin.car_complaint_admin import CarComplaintAdmin
@@ -115,5 +116,6 @@ admin.add_view(CarAdmin)
 admin.add_view(RequestAdmin)
 admin.add_view(GuestParkingAdmin)
 admin.add_view(CarComplaintAdmin)
+admin.add_base_view(BroadcastCreateView)
 admin.add_view(BroadcastAdmin)
 admin.add_view(AuditLogAdmin)

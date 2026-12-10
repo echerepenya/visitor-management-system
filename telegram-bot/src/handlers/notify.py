@@ -266,13 +266,19 @@ async def _update_broadcast_status(
         logger.warning("Error updating broadcast %s status to %s: %s", broadcast_id, status, exc)
 
 
-async def _send_broadcast_to_recipient(bot: Bot, chat_id: int, formatted_html: str) -> int | None:
+async def _send_broadcast_to_recipient(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    *,
+    parse_mode: ParseMode | None = ParseMode.HTML,
+) -> int | None:
     for attempt in range(2):
         try:
             sent = await bot.send_message(
                 chat_id=chat_id,
-                text=formatted_html,
-                parse_mode=ParseMode.HTML,
+                text=text,
+                parse_mode=parse_mode,
             )
             return getattr(sent, "message_id", None)
         except TelegramRetryAfter as exc:
@@ -295,6 +301,20 @@ async def _send_broadcast_to_recipient(bot: Bot, chat_id: int, formatted_html: s
     return None
 
 
+def _prepare_broadcast_message(data: dict) -> tuple[str, ParseMode | None]:
+    raw_text = str(data.get("text") or "")
+    include_guard_prefix = data.get("include_guard_prefix", True)
+    requested_parse_mode = str(data.get("parse_mode") or "").strip().lower()
+
+    if include_guard_prefix:
+        return format_guard_broadcast_html(raw_text), ParseMode.HTML
+
+    cleaned = raw_text.strip()
+    if requested_parse_mode == "html":
+        return cleaned, ParseMode.HTML
+    return cleaned, None
+
+
 async def process_guard_broadcast(bot: Bot, data: dict) -> None:
     broadcast_id = data.get("broadcast_id")
     sender_telegram_id = data.get("sender_telegram_id")
@@ -305,7 +325,7 @@ async def process_guard_broadcast(bot: Bot, data: dict) -> None:
         logger.warning("Incomplete guard_broadcast event: %s", data)
         return
 
-    formatted_html = format_guard_broadcast_html(raw_text)
+    rendered_text, telegram_parse_mode = _prepare_broadcast_message(data)
     sent_count = 0
     failed_count = 0
     deliveries: list[dict[str, int]] = []
@@ -319,7 +339,12 @@ async def process_guard_broadcast(bot: Bot, data: dict) -> None:
 
     try:
         for index, recipient_id in enumerate(recipient_ids):
-            message_id = await _send_broadcast_to_recipient(bot, recipient_id, formatted_html)
+            message_id = await _send_broadcast_to_recipient(
+                bot,
+                recipient_id,
+                rendered_text,
+                parse_mode=telegram_parse_mode,
+            )
             if message_id is not None:
                 sent_count += 1
                 deliveries.append(
