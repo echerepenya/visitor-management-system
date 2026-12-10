@@ -80,13 +80,13 @@ async def _validate_task_for_complaint(
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Фото для скарги не знайдено.",
+            detail="Фото для повідомлення не знайдено.",
         )
 
     if task.user_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Недостатньо прав для створення скарги за цим фото.",
+            detail="Недостатньо прав для інформування за цим фото.",
         )
 
     if task.status != CarPhotoRecognitionStatus.COMPLETED:
@@ -123,7 +123,7 @@ async def _validate_task_for_complaint(
     if not eligibility.is_eligible:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=eligibility.hint_text or "Фото не відповідає вимогам для створення скарги.",
+            detail=eligibility.hint_text or "Фото не відповідає вимогам для інформування охорони.",
         )
 
     car_search_result = await lookup_car_search_card(
@@ -175,7 +175,7 @@ async def _enforce_user_complaint_rate_limits(
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Перевищено ліміт скарг ({max_per_hour} на годину). Спробуйте пізніше.",
+            detail=f"Перевищено ліміт повідомлень ({max_per_hour} на годину). Спробуйте пізніше.",
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -205,7 +205,7 @@ async def _enforce_user_complaint_rate_limits(
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Перевищено добовий ліміт скарг ({max_per_day} на добу). Спробуйте пізніше.",
+            detail=f"Перевищено добовий ліміт повідомлень ({max_per_day} на добу). Спробуйте пізніше.",
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -526,11 +526,11 @@ async def create_car_complaint(
         if error_code in {"NoSuchKey", "404", "NotFound"}:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
-                detail="Фото для скарги вже недоступне. Зробіть нове фото авто.",
+                detail="Фото для повідомлення вже недоступне. Зробіть нове фото авто.",
             )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Не вдалося зберегти фото скарги. Спробуйте пізніше.",
+            detail="Не вдалося зберегти фото повідомлення. Спробуйте пізніше.",
         )
     except Exception as exc:
         await db.rollback()
@@ -541,7 +541,7 @@ async def create_car_complaint(
         )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Не вдалося зберегти фото скарги. Спробуйте пізніше.",
+            detail="Не вдалося зберегти фото повідомлення. Спробуйте пізніше.",
         )
 
     await db.commit()

@@ -538,7 +538,7 @@ def format_new_car_complaint_html(data: dict) -> str:
     reporter_line = " ".join(reporter_parts) if reporter_parts else "Невідомо"
 
     lines = [
-        f"🚨 <b>Нова скарга на незареєстроване авто #{complaint_id}</b>",
+        f"🚨 <b>Повідомлення про незареєстроване авто #{complaint_id}</b>",
         "",
         f"🚗 Номер: <code>{plate}</code>",
         f"🕒 Час: {time_str}",

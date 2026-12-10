@@ -80,13 +80,14 @@ def _build_confirmation_html(
     if already_reported:
         time_str = html.escape(_format_local_time(reported_at))
         return (
-            f"ℹ️ <b>Охорону вже повідомлено про авто <code>{safe_plate}</code> {time_str}</b>\n\n"
-            f"Додати ваше підтвердження до існуючої скарги?"
+            f"ℹ️ <b>Охорону вже проінформовано про авто <code>{safe_plate}</code> {time_str}</b>\n\n"
+            f"Додати ваше підтвердження до цього повідомлення?"
         )
     return (
-        f"🚨 <b>Підтвердіть створення скарги</b>\n\n"
+        f"🚨 <b>Повідомити охорону про незареєстроване авто</b>\n\n"
         f"Авто: <code>{safe_plate}</code>\n\n"
-        f"Надіслати фото та інформацію охороні?"
+        f"Якщо авто перебуває на території без підстав, підтвердіть подання скарги на це авто — "
+        f"фото та номер буде передано охороні для перевірки."
     )
 
 
@@ -122,7 +123,7 @@ async def start_car_complaint_flow(
     if response.status_code != 200:
         detail = _extract_error_detail(
             response,
-            "Не вдалося оформити скаргу. Спробуйте пізніше.",
+            "Не вдалося оформити повідомлення. Спробуйте пізніше.",
         )
         prefix = "⏳" if response.status_code == 429 else "⚠️"
         if callback.message:
@@ -144,9 +145,9 @@ async def start_car_complaint_flow(
         time_str = _format_local_time(reported_at)
         if callback.message:
             await callback.message.answer(
-                f"ℹ️ Охорону вже повідомлено про авто <code>{html.escape(plate)}</code> "
+                f"ℹ️ Охорону вже проінформовано про авто <code>{html.escape(plate)}</code> "
                 f"<b>{html.escape(time_str)}</b>.\n"
-                f"Повторну скаргу створювати не потрібно.",
+                f"Повторне повідомлення надсилати не потрібно.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=main_kb,
             )
@@ -176,7 +177,7 @@ async def start_car_complaint_flow(
 async def cancel_complaint_confirm_step(message: Message, state: FSMContext) -> None:
     user_data = await _clear_complaint_draft(state)
     await message.answer(
-        "Створення скарги скасовано.",
+        "Надсилання повідомлення скасовано.",
         reply_markup=get_user_main_keyboard(user_data),
     )
 
@@ -196,7 +197,7 @@ async def handle_complaint_confirmation(
         user_data = await _clear_complaint_draft(state)
         if callback.message:
             await callback.message.answer(
-                "Створення скарги скасовано.",
+                "Надсилання повідомлення скасовано.",
                 reply_markup=get_user_main_keyboard(user_data),
             )
         await callback.answer()
@@ -214,7 +215,7 @@ async def handle_complaint_confirmation(
     if not task_id:
         if callback.message:
             await callback.message.answer(
-                "⚠️ Дані скарги не знайдено. Надішліть фото авто ще раз.",
+                "⚠️ Дані повідомлення не знайдено. Надішліть фото авто ще раз.",
                 reply_markup=main_kb,
             )
         await callback.answer()
@@ -248,19 +249,19 @@ async def handle_complaint_confirmation(
 
         if outcome == "created":
             reply_text = (
-                f"✅ <b>Скаргу #{complaint_id} створено!</b>\n\n"
+                f"✅ <b>Інформацію передано охороні (#{complaint_id})</b>\n\n"
                 f"Авто: <code>{plate}</code>\n"
-                f"Фото та інформацію передано до журналу охорони. Дякуємо!"
+                f"Фото та дані збережено в журналі. Дякуємо за небайдужість!"
             )
         elif data.get("supporter_added"):
             reply_text = (
-                f"ℹ️ Охорону вже повідомлено про авто <code>{plate}</code> <b>{time_str}</b>.\n"
+                f"ℹ️ Охорону вже проінформовано про авто <code>{plate}</code> <b>{time_str}</b>.\n"
                 f"Ваше підтвердження додано (звернень: <b>{reports_count}</b>). Дякуємо!"
             )
         else:
             reply_text = (
-                f"ℹ️ Охорону вже повідомлено про авто <code>{plate}</code> <b>{time_str}</b>.\n"
-                f"Повторну скаргу створювати не потрібно."
+                f"ℹ️ Охорону вже проінформовано про авто <code>{plate}</code> <b>{time_str}</b>.\n"
+                f"Повторне повідомлення надсилати не потрібно."
             )
 
         if callback.message:
@@ -272,7 +273,7 @@ async def handle_complaint_confirmation(
     else:
         detail = _extract_error_detail(
             response,
-            "Не вдалося створити скаргу. Спробуйте пізніше.",
+            "Не вдалося надіслати повідомлення. Спробуйте пізніше.",
         )
         prefix = "⏳" if response.status_code == 429 else "⚠️"
         if callback.message:
@@ -288,4 +289,4 @@ async def handle_complaint_confirmation(
 @router.callback_query(CarComplaintActionCB.filter())
 async def handle_stale_complaint_callback(callback: CallbackQuery) -> None:
     await _remove_inline_keyboard(callback)
-    await callback.answer("Ця форма скарги вже неактуальна.", show_alert=False)
+    await callback.answer("Це повідомлення вже неактуальне.", show_alert=False)

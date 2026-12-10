@@ -258,7 +258,7 @@ async def test_complaint_flow_direct_confirmation_and_create(complaint_bot_env, 
     }
 
     send_texts = [m.text for m in bot.sent_methods if m.__class__.__name__ == "SendMessage"]
-    assert any("Скаргу #42 створено" in t for t in send_texts)
+    assert any("Інформацію передано охороні (#42)" in t for t in send_texts)
     final_msg = [m for m in bot.sent_methods if m.__class__.__name__ == "SendMessage"][-1]
     assert final_msg.reply_markup == kb_main
 
@@ -356,7 +356,7 @@ async def test_complaint_already_reported_by_same_user_stops_at_preview(
 
     assert await storage.get_state(key) is None
     send_texts = [m.text for m in bot.sent_methods if m.__class__.__name__ == "SendMessage"]
-    assert any("Охорону вже повідомлено" in t and "07.12 о 14:10" in t for t in send_texts)
+    assert any("Охорону вже проінформовано" in t and "07.12 о 14:10" in t for t in send_texts)
 
 
 def test_format_local_time_today_vs_previous_day():
@@ -401,7 +401,7 @@ async def test_complaint_supporter_confirmation_and_rate_limit_error(
             ),
             _json_response(
                 429,
-                {"detail": "Перевищено ліміт скарг (3 на годину). Спробуйте пізніше."},
+                {"detail": "Перевищено ліміт повідомлень (5 на годину). Спробуйте пізніше."},
             ),
         ]
     )
@@ -443,7 +443,7 @@ async def test_complaint_supporter_confirmation_and_rate_limit_error(
     )
     assert await storage.get_state(key) is None
     send_texts = [m.text for m in bot.sent_methods if m.__class__.__name__ == "SendMessage"]
-    assert any("3 на годину" in t for t in send_texts)
+    assert any("5 на годину" in t for t in send_texts)
 
 
 # --- Admin/guard notifications on new_car_complaint ---
@@ -473,7 +473,7 @@ async def test_notify_new_car_complaint_sends_photo_with_escaped_html_caption():
     assert first_kwargs["chat_id"] == 1001
     assert first_kwargs["photo"] == event["photo_url"]
     assert first_kwargs["parse_mode"] == ParseMode.HTML
-    assert "#15" in first_kwargs["caption"]
+    assert "Повідомлення про незареєстроване авто #15" in first_kwargs["caption"]
     assert "AA9090BB" in first_kwargs["caption"]
     assert "07.12.2026 14:15" in first_kwargs["caption"]
     assert "&lt;Іван &amp; Ко&gt;" in first_kwargs["caption"]

@@ -91,8 +91,8 @@ def format_short_text(value: str | None, limit: int = 100) -> str:
 
 
 class CarComplaintAdmin(AuditMixin, ModelView, model=CarComplaint):
-    name = "Скарга на авто"
-    name_plural = "Скарги на авто"
+    name = "Незареєстроване авто"
+    name_plural = "Незареєстровані авто"
     icon = "fa-solid fa-triangle-exclamation"
 
     can_create = False
